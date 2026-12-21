@@ -1,0 +1,16 @@
+# macOS 系统文件
+.DS_Store
+
+# Xcode 个人设置和编译产物
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+
+# 歌词和音频：只保存在本地，不上传
+*.lrc
+*.mp3
+*.flac
+*.m4a
+*.wav
+*.aac

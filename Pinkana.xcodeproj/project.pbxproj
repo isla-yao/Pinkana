@@ -6,8 +6,13 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		2FAF8E7830D9A16C0098B34E /* .gitignore in Resources */ = {isa = PBXBuildFile; fileRef = 2FAF8E7730D9A16C0098B34E /* .gitignore */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		2FAF8E6930D99AC80098B34E /* Pinkana.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pinkana.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		2FAF8E7730D9A16C0098B34E /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -32,6 +37,7 @@
 		2FAF8E6030D99AC80098B34E = {
 			isa = PBXGroup;
 			children = (
+				2FAF8E7730D9A16C0098B34E /* .gitignore */,
 				2FAF8E6B30D99AC80098B34E /* Pinkana */,
 				2FAF8E6A30D99AC80098B34E /* Products */,
 			);
@@ -109,6 +115,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2FAF8E7830D9A16C0098B34E /* .gitignore in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
