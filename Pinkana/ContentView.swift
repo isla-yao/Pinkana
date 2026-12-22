@@ -1,83 +1,242 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var monitor = PlayerMonitor()
+    @Environment(PlayerMonitor.self) private var monitor
+    @Environment(LyricsSettings.self) private var settings
+    @Environment(\.openWindow) private var openWindow
+    /// 正在把文件拖到窗口上
+    @State private var isDropTargeted = false
+    /// 拖进来的文件导入失败的原因
+    @State private var dropError: String?
+
+    /// 当前主题；"跟随系统"时为 nil
+    private var theme: ThemeColors? { settings.themeColors }
+    private var currentColor: Color { theme?.current ?? .primary }
+    private var otherColor: Color { theme?.other ?? .secondary }
+    private var accent: [Color] { theme?.accent ?? [.pink, .purple] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        Group {
             switch monitor.status {
             case .notRunning:
-                Label("VOX 没有打开", systemImage: "music.note")
-                    .foregroundStyle(.secondary)
-
+                ContentUnavailableView(tr("VOX 没有打开", "VOX is not open"), systemImage: "music.note",
+                                       description: Text(tr("打开 VOX，播放一首本地歌曲", "Open VOX and play a song from your Mac")))
             case .idle:
-                Label("VOX 没有在播放", systemImage: "pause.circle")
-                    .foregroundStyle(.secondary)
-
+                ContentUnavailableView(tr("VOX 没有在播放", "Nothing is playing"), systemImage: "pause.circle",
+                                       description: Text(tr("在 VOX 里播放一首本地歌曲", "Play a song from your Mac in VOX")))
             case .notLocal(let title):
-                Label("「\(title)」不是本地歌曲，Pinkana 只支持本地歌曲",
-                      systemImage: "icloud.slash")
-                    .foregroundStyle(.orange)
-
+                ContentUnavailableView(tr("只支持本地歌曲", "Local songs only"), systemImage: "icloud.slash",
+                                       description: Text(tr("「\(title)」不是电脑上的音频文件",
+                                                            "“\(title)” is not an audio file on this Mac")))
             case .playing(let song):
-                Text(song.title).font(.title2.bold())
-                Text(song.artist).foregroundStyle(.secondary)
-                ProgressView(value: min(song.currentTime, song.duration),
-                             total: max(song.duration, 1))
-                HStack {
-                    Text(timeText(song.currentTime))
-                    Spacer()
-                    Text(timeText(song.duration))
-                }
-                .font(.caption.monospacedDigit())
-
-                Divider().padding(.vertical, 6)
-
-                lyricsView(for: song)
-
+                playingView(song)
             case .failed(let message):
-                Label("出错了：\(message)", systemImage: "exclamationmark.triangle")
+                ContentUnavailableView(tr("出错了", "Something went wrong"), systemImage: "exclamationmark.triangle",
+                                       description: Text(message))
+            }
+        }
+        .foregroundStyle(currentColor)
+        .frame(minWidth: 360, minHeight: 260)
+        .background { themeBackground }
+        // 自定义配色调低透明度时，窗口变半透明，透出后面的桌面
+        .modifier(GlassWindow(enabled: settings.windowTheme == .custom && settings.customOpacity < 1))
+        .toolbar { LyricsToolbar(settings: settings) }
+        .toolbarBackground(settings.windowTheme == .system ? .automatic : .hidden, for: .windowToolbar)
+        .modifier(TranslationRunner(translator: monitor.translator))
+        // 把 LRC 文件拖进主窗口 → 绑定到正在播放的歌
+        .dropDestination(for: URL.self) { urls, _ in
+            handleDrop(urls)
+        } isTargeted: { isDropTargeted = $0 }
+        .overlay { if isDropTargeted { dropHint } }
+        .alert(tr("没能导入歌词", "Couldn’t import lyrics"),
+               isPresented: Binding(get: { dropError != nil }, set: { if !$0 { dropError = nil } })) {
+            Button("OK") { dropError = nil }
+        } message: {
+            Text(dropError ?? "")
+        }
+    }
+
+    private func handleDrop(_ urls: [URL]) -> Bool {
+        guard let url = urls.first(where: { ["lrc", "txt"].contains($0.pathExtension.lowercased()) }) else {
+            dropError = tr("只能拖入 .lrc 或 .txt 歌词文件", "Only .lrc or .txt lyrics files can be dropped")
+            return false
+        }
+        dropError = monitor.importLyrics(from: url)
+        return dropError == nil
+    }
+
+    /// 拖文件到窗口上方时的提示
+    private var dropHint: some View {
+        RoundedRectangle(cornerRadius: 12)
+            .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
+            .foregroundStyle(accent.first ?? .pink)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                Label(tr("松开，用这份歌词", "Drop to use these lyrics"), systemImage: "text.badge.plus")
+                    .font(.title3.weight(.semibold))
+            }
+            .padding(10)
+            .allowsHitTesting(false)
+    }
+
+    /// 主题背景：上下两种颜色的渐变，铺满整个窗口（包括标题栏）
+    @ViewBuilder
+    private var themeBackground: some View {
+        if settings.windowTheme == .custom {
+            switch settings.customFill {
+            case .color:
+                settings.customTop
+                    .opacity(settings.customOpacity)
+                    .ignoresSafeArea()
+            case .image:
+                if let image = WallpaperSnapshot.shared.image {
+                    // 图片铺满窗口，按设置模糊，再盖一层淡淡的白色或黑色让歌词看得清
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .blur(radius: settings.snapshotBlur)
+                        .overlay(WallpaperSnapshot.shared.isLight ? Color.white.opacity(0.3) : Color.black.opacity(0.25))
+                        .opacity(settings.customOpacity)
+                        .clipped()
+                        .ignoresSafeArea()
+                }
+            }
+        } else if let theme {
+            LinearGradient(colors: [theme.top, theme.bottom], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+    }
+
+    // MARK: - 正在播放
+
+    private func playingView(_ song: NowPlaying) -> some View {
+        VStack(spacing: 0) {
+            header(song)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+            Rectangle()
+                .fill(otherColor.opacity(0.2))
+                .frame(height: 1)
+            lyricsArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// 顶部：歌名、歌手、进度
+    private func header(_ song: NowPlaying) -> some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(LinearGradient(colors: accent, startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 40, height: 40)
+                .overlay {
+                    Image(systemName: "music.note")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(.headline)
+                            .foregroundStyle(currentColor)
+                            .lineLimit(1)
+                        Text(song.artist)
+                            .font(.subheadline)
+                            .foregroundStyle(otherColor)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Text("\(timeText(song.currentTime)) / \(timeText(song.duration))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(otherColor)
+                }
+                ProgressBar(fraction: song.duration > 0 ? song.currentTime / song.duration : 0,
+                            colors: accent,
+                            trackColor: otherColor.opacity(0.2))
+            }
+        }
+    }
+
+    // MARK: - 歌词
+
+    @ViewBuilder
+    private var lyricsArea: some View {
+        switch monitor.lyricsState {
+        case .none:
+            Color.clear
+
+        case .loading:
+            ProgressView(tr("正在找歌词…", "Finding lyrics…"))
+                .controlSize(.small)
+
+        case .notFound:
+            ContentUnavailableView {
+                Label(tr("没找到同步歌词", "No synced lyrics found"), systemImage: "text.badge.xmark")
+            } description: {
+                Text(tr("把 LRC 文件拖进这个窗口，或者自己粘贴、编辑歌词",
+                        "Drop an LRC file into this window, or paste and edit lyrics yourself"))
+            } actions: {
+                Button(tr("编辑歌词…", "Edit Lyrics…")) {
+                    openWindow(id: "editor")
+                    NSApp.activate()
+                }
+            }
+
+        case .loaded(let lyrics):
+            // 每 0.1 秒刷新一次；已加上"提前量"，歌词比歌声早一点出现
+            TimelineView(.periodic(from: .now, by: 0.1)) { context in
+                let index = monitor.currentLineIndex(at: context.date, leadTime: settings.leadTime) ?? -1
+                VStack(spacing: 16) {
+                    Spacer(minLength: 0)
+                    lineView(lyrics.lines, index - 1, isCurrent: false)
+                    lineView(lyrics.lines, index, isCurrent: true)
+                    lineView(lyrics.lines, index + 1, isCurrent: false)
+                    Spacer(minLength: 0)
+                    footer(lyrics)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .animation(.easeOut(duration: 0.25), value: index)
+            }
+        }
+    }
+
+    /// 一行歌词：当前句大而清楚，前后句小而淡；翻译在下面
+    @ViewBuilder
+    private func lineView(_ lines: [LyricLine], _ index: Int, isCurrent: Bool) -> some View {
+        let line = lines.indices.contains(index) ? lines[index] : nil
+        let fontSize: Double = isCurrent ? 21 : 14
+
+        VStack(spacing: 6) {
+            FuriganaText(text: line?.text ?? " ",
+                         fontSize: fontSize,
+                         weight: isCurrent ? .bold : .regular,
+                         color: isCurrent ? currentColor : otherColor,
+                         style: settings.showFurigana ? settings.rubyStyle : nil)
+            if settings.showTranslation, let line, let translation = monitor.translator.translation(for: line) {
+                Text(translation)
+                    .font(.system(size: fontSize * 0.62))
+                    .foregroundStyle(otherColor)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func footer(_ lyrics: LoadedLyrics) -> some View {
+        HStack(spacing: 12) {
+            Label(lyrics.source.title, systemImage: "text.quote")
+            if settings.showTranslation, monitor.translator.usesMachineTranslation(lyrics.lines) {
+                Label(tr("macOS 翻译，仅供参考", "Machine translation by macOS"), systemImage: "character.bubble")
+            }
+            if settings.showTranslation, let error = monitor.translator.errorMessage {
+                Label(tr("翻译失败：\(error)", "Translation failed: \(error)"), systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
             }
         }
-        .padding(20)
-        .frame(minWidth: 420, alignment: .leading)
-        .onAppear { monitor.start() }
-        .onDisappear { monitor.stop() }
-    }
-
-    @ViewBuilder
-    private func lyricsView(for song: NowPlaying) -> some View {
-        switch monitor.lyricsState {
-        case .none:
-            EmptyView()
-
-        case .loading:
-            ProgressView("正在找歌词…").controlSize(.small)
-
-        case .notFound:
-            Label("没找到这首歌的同步歌词", systemImage: "text.badge.xmark")
-                .foregroundStyle(.secondary)
-
-        case .loaded(let lyrics):
-            let index = LRCParser.currentIndex(in: lyrics.lines, at: song.currentTime) ?? -1
-            VStack(alignment: .leading, spacing: 10) {
-                Text(lineText(lyrics.lines, index - 1))
-                    .foregroundStyle(.secondary)
-                Text(lineText(lyrics.lines, index))
-                    .font(.title3.bold())
-                Text(lineText(lyrics.lines, index + 1))
-                    .foregroundStyle(.secondary)
-                Text("歌词来源：\(lyrics.source.rawValue)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 4)
-            }
-        }
-    }
-
-    private func lineText(_ lines: [LyricLine], _ index: Int) -> String {
-        lines.indices.contains(index) ? lines[index].text : " "
+        .font(.caption2)
+        .foregroundStyle(otherColor.opacity(0.8))
     }
 
     /// 把秒数变成 "4:29" 这种格式
@@ -87,6 +246,41 @@ struct ContentView: View {
     }
 }
 
+/// 毛玻璃：整个窗口变成半透明，透出后面的桌面
+struct GlassWindow: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.containerBackground(.ultraThinMaterial, for: .window)
+        } else {
+            content
+        }
+    }
+}
+
+/// 细的圆角进度条
+struct ProgressBar: View {
+    let fraction: Double
+    var colors: [Color] = [.pink, .purple]
+    var trackColor: Color = .gray.opacity(0.2)
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(trackColor)
+                Capsule()
+                    .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                    .frame(width: geometry.size.width * min(max(fraction, 0), 1))
+            }
+        }
+        .frame(height: 4)
+    }
+}
+
 #Preview {
+    let settings = LyricsSettings()
     ContentView()
+        .environment(settings)
+        .environment(PlayerMonitor(settings: settings))
 }

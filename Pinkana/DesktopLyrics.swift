@@ -1,0 +1,354 @@
+import AppKit
+import SwiftUI
+
+// MARK: - 桌面歌词窗口
+
+/// 负责创建一个透明、浮在所有窗口最上层的歌词条
+@MainActor
+final class DesktopLyricsController {
+    private var panel: NSPanel?
+    private var settings: LyricsSettings?
+
+    func setUp(monitor: PlayerMonitor, settings: LyricsSettings) {
+        guard panel == nil, let screen = NSScreen.main else { return }
+        self.settings = settings
+
+        let width = screen.visibleFrame.width
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 240),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .floating                 // 浮在普通窗口上面
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = false        // 歌词可以点、可以拖；透明的地方仍然会点到下面的窗口
+        panel.acceptsMouseMovedEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
+        panel.contentView = NSHostingView(
+            rootView: DesktopLyricsView(
+                maxWidth: width,
+                onDragChanged: { self.dragChanged() },
+                onDragEnded: { self.dragEnded() }
+            )
+                .environment(monitor)
+                .environment(settings)
+        )
+
+        self.panel = panel
+        update()
+        observeSettings()
+    }
+
+    /// 按设置更新位置、高度、显示或隐藏
+    private func update() {
+        guard let panel, let settings, let screen = NSScreen.main else { return }
+        let frame = screen.visibleFrame
+        let height = settings.fontSize * 6 + 90   // 够放：工具栏 + 注音 + 两行歌词 + 翻译
+        let y = frame.minY + (frame.height - height) * settings.verticalPosition
+        let maxOffset = frame.width * 0.45
+        let x = frame.minX + min(max(settings.horizontalOffset, -maxOffset), maxOffset)
+        panel.setFrame(NSRect(x: x, y: y, width: frame.width, height: height), display: true)
+
+        if settings.desktopEnabled {
+            panel.orderFrontRegardless()
+        } else {
+            panel.orderOut(nil)
+        }
+    }
+
+    // MARK: - 用鼠标拖动
+
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+
+    /// 拖动中：窗口跟着鼠标走（用屏幕坐标计算，拖起来不会抖）
+    func dragChanged() {
+        guard let panel else { return }
+        let mouse = NSEvent.mouseLocation
+        if dragStartMouse == nil {
+            dragStartMouse = mouse
+            dragStartOrigin = panel.frame.origin
+        }
+        guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
+        panel.setFrameOrigin(NSPoint(x: startOrigin.x + mouse.x - startMouse.x,
+                                     y: startOrigin.y + mouse.y - startMouse.y))
+    }
+
+    /// 松手：把新位置记进设置，下次打开还在这里
+    func dragEnded() {
+        dragStartMouse = nil
+        dragStartOrigin = nil
+        guard let panel, let settings, let screen = NSScreen.main else { return }
+        let frame = screen.visibleFrame
+        let range = frame.height - panel.frame.height
+        settings.verticalPosition = range > 0
+            ? min(max((panel.frame.minY - frame.minY) / range, 0), 1)
+            : 0
+        settings.horizontalOffset = panel.frame.minX - frame.minX
+    }
+
+    /// 位置、字号、开关一改，就马上更新
+    private func observeSettings() {
+        guard let settings else { return }
+        withObservationTracking {
+            _ = settings.verticalPosition
+            _ = settings.horizontalOffset
+            _ = settings.desktopEnabled
+            _ = settings.fontSize
+        } onChange: {
+            Task { @MainActor in
+                self.update()
+                self.observeSettings()   // 这个监听只触发一次，所以每次都重新登记
+            }
+        }
+    }
+}
+
+// MARK: - 桌面歌词内容
+
+struct DesktopLyricsView: View {
+    @Environment(PlayerMonitor.self) private var monitor
+    @Environment(LyricsSettings.self) private var settings
+    let maxWidth: CGFloat
+    let onDragChanged: () -> Void
+    let onDragEnded: () -> Void
+
+    /// 是否显示歌词上方的按钮
+    @State private var showControls = false
+    /// 拖右下角圆点调整大小时，记下开始时的鼠标位置和字号
+    @State private var resizeStart: (mouse: NSPoint, size: Double)?
+
+    var body: some View {
+        // 每 0.1 秒刷新一次，换行更及时
+        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            content(for: currentLine(at: context.date))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .modifier(TranslationRunner(translator: monitor.translator))
+    }
+
+    private func currentLine(at date: Date) -> LyricLine? {
+        let lines = monitor.lyricLines
+        guard let index = monitor.currentLineIndex(at: date, leadTime: settings.leadTime),
+              lines.indices.contains(index)
+        else { return nil }
+        return lines[index]
+    }
+
+    @ViewBuilder
+    private func content(for line: LyricLine?) -> some View {
+        if let line, !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            VStack(spacing: 8) {
+                // 按钮：平时隐藏，鼠标移上来或单击歌词时出现
+                DesktopEditBar(settings: settings)
+                    .opacity(showControls ? 1 : 0)
+                    .allowsHitTesting(showControls)
+
+                lyricBox(for: line)
+                    .background(
+                        // 几乎透明的底，鼠标在字和字之间时也算"在歌词上"；按钮出现时稍微加深
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(Color.black.opacity(showControls ? 0.2 : 0.01))
+                    )
+                    .overlay {
+                        if showControls {
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(Color.white.opacity(0.8), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if showControls { resizeHandle }
+                    }
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.15)) { showControls.toggle() }
+                    }
+            }
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.15)) { showControls = hovering }
+            }
+            // 按住拖动：移动桌面歌词（移动超过 3 点才算拖，单击不受影响）
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { _ in onDragChanged() }
+                    .onEnded { _ in onDragEnded() }
+            )
+            .fixedSize()   // 框的宽度跟着句子长短走
+        } else {
+            Color.clear   // 间奏、没有歌词时什么都不显示
+        }
+    }
+
+    // MARK: - 歌词框
+
+    private func lyricBox(for line: LyricLine) -> some View {
+        let style: RubyStyle? = settings.showFurigana ? settings.rubyStyle : nil
+        let rows = rows(for: line.text, style: style)
+
+        return VStack(spacing: 6) {
+            ForEach(rows.indices, id: \.self) { i in
+                FuriganaText(text: rows[i],
+                             fontSize: settings.fontSize,
+                             weight: .bold,
+                             color: settings.textColor,
+                             style: style,
+                             design: settings.fontDesign.design)
+            }
+            if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
+                Text(translation)
+                    .font(.system(size: settings.fontSize * 0.55, weight: .medium, design: settings.fontDesign.design))
+                    .foregroundStyle(settings.textColor)
+            }
+        }
+        .outlined(settings.strokeColor, width: settings.strokeWidth)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 10)
+        .background {
+            if settings.showBackground {
+                RoundedRectangle(cornerRadius: 14).fill(settings.backgroundColor)
+            }
+        }
+    }
+
+    /// 一句太长、超过屏幕宽度时，拆成两行
+    private func rows(for text: String, style: RubyStyle?) -> [String] {
+        let display = style == .inline && !Furigana.isChinese(text) ? FuriganaText.inlineString(text) : text
+        let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .bold)
+        let width = (display as NSString).size(withAttributes: [.font: font]).width
+        return width > maxWidth - 80 ? LineSplitter.split(text) : [text]
+    }
+
+    // MARK: - 右下角圆点：拖动调整大小
+
+    private var resizeHandle: some View {
+        Circle()
+            .fill(Color.accentColor)
+            .frame(width: 14, height: 14)
+            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+            .offset(x: 6, y: 6)
+            .help(tr("拖动调整大小", "Drag to resize"))
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { _ in
+                        let mouse = NSEvent.mouseLocation
+                        if resizeStart == nil { resizeStart = (mouse, settings.fontSize) }
+                        guard let start = resizeStart else { return }
+                        // 往右下拖变大，往左上拖变小（屏幕坐标的 y 是往上增加的）
+                        let delta = (mouse.x - start.mouse.x) - (mouse.y - start.mouse.y)
+                        settings.fontSize = min(max((start.size + delta / 6).rounded(), 18), 72)
+                    }
+                    .onEnded { _ in resizeStart = nil }
+            )
+    }
+
+}
+
+// MARK: - 按钮栏：大小、颜色、主窗口
+
+struct DesktopEditBar: View {
+    @Bindable var settings: LyricsSettings
+
+    var body: some View {
+        HStack(spacing: 6) {
+            BarButton(title: nil, icon: "textformat.size.smaller") {
+                settings.fontSize = max(18, settings.fontSize - 2)
+            }
+            .help(tr("字变小", "Smaller"))
+            BarButton(title: nil, icon: "textformat.size.larger") {
+                settings.fontSize = min(72, settings.fontSize + 2)
+            }
+            .help(tr("字变大", "Larger"))
+
+            ColorPicker("", selection: $settings.textColor)
+                .labelsHidden()
+                .help(tr("文字颜色", "Text color"))
+
+            BarButton(title: nil, icon: "macwindow") {
+                AppActions.showMainWindow()
+            }
+            .help(tr("主窗口", "Main window"))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+/// 桌面歌词上的小按钮（title 为 nil 时只显示图标）
+struct BarButton: View {
+    let title: String?
+    let icon: String
+    var active: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let title {
+                    Label(title, systemImage: icon)
+                } else {
+                    Image(systemName: icon)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, title == nil ? 7 : 10)
+            .padding(.vertical, 5)
+            .foregroundStyle(active ? Color.white : Color.primary)
+            .background(active ? Color.accentColor : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 描边
+
+extension View {
+    /// 描边：在 8 个方向各放一份"描边色剪影"，再加一点柔和阴影，注音和翻译也一起描
+    func outlined(_ color: Color, width: Double) -> some View {
+        ZStack {
+            if width > 0 {
+                ForEach(0..<8, id: \.self) { i in
+                    let angle = Double(i) * .pi / 4
+                    self.hidden()
+                        .overlay { color.mask { self } }
+                        .offset(x: cos(angle) * width, y: sin(angle) * width)
+                }
+            }
+            self
+        }
+        .shadow(color: .black.opacity(0.35), radius: 3, x: 0, y: 1)
+    }
+}
+
+// MARK: - 太长的句子拆成两行
+
+enum LineSplitter {
+    /// 拆成两行，优先从离中间最近的空格或标点处断开
+    static func split(_ text: String) -> [String] {
+        let chars = Array(text)
+        guard chars.count > 1 else { return [text] }
+
+        let middle = chars.count / 2
+        let spaces: Set<Character> = [" ", "　"]
+        let punctuation: Set<Character> = ["，", "、", "。", "！", "？", ",", "!", "?", "…"]
+
+        let candidates = chars.indices.filter {
+            $0 > 0 && $0 < chars.count - 1 && (spaces.contains(chars[$0]) || punctuation.contains(chars[$0]))
+        }
+        let cut = candidates.min { abs($0 - middle) < abs($1 - middle) } ?? middle
+
+        // 标点留在第一行末尾，空格直接去掉
+        let isBreak = spaces.contains(chars[cut]) || punctuation.contains(chars[cut])
+        let firstEnd = punctuation.contains(chars[cut]) ? cut + 1 : cut
+        let secondStart = isBreak ? cut + 1 : cut
+
+        let first = String(chars[..<firstEnd]).trimmingCharacters(in: .whitespaces)
+        let second = String(chars[secondStart...]).trimmingCharacters(in: .whitespaces)
+        return [first, second].filter { !$0.isEmpty }
+    }
+}

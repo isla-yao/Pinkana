@@ -1,25 +1,34 @@
-
 import Foundation
- 
+
 enum LyricsSource: String {
-    case local = "本地文件"
-    case cache = "已缓存"
-    case online = "LRCLIB 在线"
-    case lrcApi = "LrcApi 在线（酷狗）"
+    case manual, local, cache, online, lrcApi
+
+    @MainActor
+    var title: String {
+        switch self {
+        case .manual: tr("手动导入", "Imported by you")
+        case .local: tr("本地文件", "Local file")
+        case .cache: tr("已缓存", "Cached")
+        case .online: tr("LRCLIB 在线", "LRCLIB online")
+        case .lrcApi: tr("LrcApi 在线（酷狗）", "LrcApi online (Kugou)")
+        }
+    }
 }
- 
+
 struct LoadedLyrics: Equatable {
     let lines: [LyricLine]
     let source: LyricsSource
+    /// LRC 原文，给"编辑歌词"窗口用
+    let text: String
 }
- 
+
 enum LyricsState: Equatable {
     case none
     case loading
     case notFound
     case loaded(LoadedLyrics)
 }
- 
+
 @MainActor
 final class LyricsProvider {
     /// 缓存位置：~/Library/Application Support/Pinkana/Lyrics
@@ -29,54 +38,86 @@ final class LyricsProvider {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }()
- 
-    /// 找歌词的顺序：本地 → 缓存 → LRCLIB → LrcApi
+
+    /// 手动导入、编辑过的歌词：~/Library/Application Support/Pinkana/Manual（优先级最高）
+    private let manualFolder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("Pinkana/Manual", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
+
+    /// 找歌词的顺序：手动导入 → 歌曲旁边的同名 .lrc → 缓存 → LRCLIB → LrcApi
     func load(for song: NowPlaying) async -> LoadedLyrics? {
+        // 0. 自己拖进来或编辑过的歌词
+        if let found = readLRC(at: manualURL(for: song)) {
+            return LoadedLyrics(lines: found.lines, source: .manual, text: found.text)
+        }
+
         // 1. 歌曲旁边的同名 .lrc
         let localURL = song.fileURL.deletingPathExtension().appendingPathExtension("lrc")
-        if let lines = readLRC(at: localURL) {
-            return LoadedLyrics(lines: lines, source: .local)
+        if let found = readLRC(at: localURL) {
+            return LoadedLyrics(lines: found.lines, source: .local, text: found.text)
         }
- 
+
         // 2. 之前在线找过的缓存
         let cacheURL = cacheFolder.appendingPathComponent(cacheName(for: song))
-        if let lines = readLRC(at: cacheURL) {
-            return LoadedLyrics(lines: lines, source: .cache)
+        if let found = readLRC(at: cacheURL) {
+            return LoadedLyrics(lines: found.lines, source: .cache, text: found.text)
         }
- 
+
         // 3. LRCLIB（日文、英文歌比较全）
         if let text = await fetchFromLRCLIB(song) {
             let lines = LRCParser.parse(text)
             if !lines.isEmpty {
                 try? text.write(to: cacheURL, atomically: true, encoding: .utf8)
-                return LoadedLyrics(lines: lines, source: .online)
+                return LoadedLyrics(lines: lines, source: .online, text: text)
             }
         }
- 
+
         // 4. LrcApi（背后主要是酷狗，中文歌更全）
         if let text = await fetchFromLrcApi(song) {
             let lines = LRCParser.parse(text)
             if !lines.isEmpty {
                 try? text.write(to: cacheURL, atomically: true, encoding: .utf8)
-                return LoadedLyrics(lines: lines, source: .lrcApi)
+                return LoadedLyrics(lines: lines, source: .lrcApi, text: text)
             }
         }
- 
+
         return nil
     }
- 
+
+    // MARK: - 手动导入 / 编辑
+
+    /// 保存手动歌词（绑定到这首歌：歌手 + 歌名 + 时长）
+    func saveManual(_ text: String, for song: NowPlaying) throws {
+        try text.write(to: manualURL(for: song), atomically: true, encoding: .utf8)
+    }
+
+    /// 删掉手动歌词，下次重新自动查找
+    func deleteManual(for song: NowPlaying) {
+        try? FileManager.default.removeItem(at: manualURL(for: song))
+    }
+
+    private func manualURL(for song: NowPlaying) -> URL {
+        manualFolder.appendingPathComponent(cacheName(for: song))
+    }
+
     // MARK: - 读取本地 LRC（兼容 UTF-8 和国内常见的 GBK 编码）
- 
-    private func readLRC(at url: URL) -> [LyricLine]? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+
+    private func readLRC(at url: URL) -> (lines: [LyricLine], text: String)? {
+        guard let data = try? Data(contentsOf: url), let text = Self.decode(data) else { return nil }
+        let lines = LRCParser.parse(text)
+        return lines.isEmpty ? nil : (lines, text)
+    }
+
+    /// 把文件内容变成文字：先试 UTF-8，不行再试 GBK（GB18030）
+    nonisolated static func decode(_ data: Data) -> String? {
         let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
             CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: gb18030)
-        else { return nil }
-        let lines = LRCParser.parse(text)
-        return lines.isEmpty ? nil : lines
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: gb18030)
     }
- 
+
     /// 缓存文件名带上时长，这样专辑版和 live 版不会混在一起
     private func cacheName(for song: NowPlaying) -> String {
         let raw = "\(song.artist) - \(song.title) [\(Int(song.duration))]"
@@ -85,14 +126,14 @@ final class LyricsProvider {
             .replacingOccurrences(of: ":", with: "_")
         return safe + ".lrc"
     }
- 
+
     // MARK: - LRCLIB 在线搜索（https://lrclib.net）
- 
+
     private struct LRCLIBTrack: Decodable {
         let syncedLyrics: String?
         let duration: Double?
     }
- 
+
     private func fetchFromLRCLIB(_ song: NowPlaying) async -> String? {
         // 1. 按歌名 + 歌手 + 时长精确查找
         var exact = URLComponents(string: "https://lrclib.net/api/get")!
@@ -105,7 +146,7 @@ final class LyricsProvider {
            let synced = track.syncedLyrics, !synced.isEmpty {
             return synced
         }
- 
+
         // 2. 按歌名 + 歌手搜索（简体、繁体都试）
         let variants = Self.nameVariants(of: song)
         for (title, artist) in variants {
@@ -113,7 +154,7 @@ final class LyricsProvider {
                 return hit
             }
         }
- 
+
         // 3. 只按歌名搜索（应对歌手名写法不同），用时长把关，避免拿到别的歌
         for title in Set(variants.map { $0.0 }) {
             if let hit = await searchLRCLIB(["q": title], near: song) {
@@ -122,7 +163,7 @@ final class LyricsProvider {
         }
         return nil
     }
- 
+
     /// 搜索并挑出时长最接近（相差 15 秒以内）的同步歌词
     private func searchLRCLIB(_ params: [String: String], near song: NowPlaying) async -> String? {
         var components = URLComponents(string: "https://lrclib.net/api/search")!
@@ -134,7 +175,7 @@ final class LyricsProvider {
             .min { abs(($0.duration ?? 0) - song.duration) < abs(($1.duration ?? 0) - song.duration) }?
             .syncedLyrics
     }
- 
+
     /// 生成歌名、歌手的简体和繁体两种写法
     private static func nameVariants(of song: NowPlaying) -> [(String, String)] {
         let toTraditional = StringTransform("Hans-Hant")
@@ -142,14 +183,14 @@ final class LyricsProvider {
         let artist = song.artist
         let tradTitle = title.applyingTransform(toTraditional, reverse: false) ?? title
         let tradArtist = artist.applyingTransform(toTraditional, reverse: false) ?? artist
- 
+
         var list = [(title, artist)]
         if tradTitle != title || tradArtist != artist {
             list.append((tradTitle, tradArtist))
         }
         return list
     }
- 
+
     private func request<T: Decodable>(_ url: URL) async -> T? {
         var request = URLRequest(url: url)
         request.setValue("Pinkana/0.1 (https://github.com/isla-yao/Pinkana)",
@@ -159,9 +200,9 @@ final class LyricsProvider {
         else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
- 
+
     // MARK: - LrcApi 在线搜索（https://github.com/HisAtri/LrcApi）
- 
+
     private func fetchFromLrcApi(_ song: NowPlaying) async -> String? {
         var components = URLComponents(string: "https://api.lrc.cx/lyrics")!
         components.queryItems = [
@@ -179,4 +220,3 @@ final class LyricsProvider {
         return text
     }
 }
- 
