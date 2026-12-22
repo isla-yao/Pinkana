@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// 每 0.5 秒问一次播放器在放什么；换歌时自动找歌词、按需翻译
+/// 每 0.5 秒问一次播放器（VOX / 音乐 / QuickTime）在放什么；换歌时自动找歌词、按需翻译
 @MainActor
 @Observable
 final class PlayerMonitor {
@@ -14,7 +14,10 @@ final class PlayerMonitor {
     let translator = LyricsTranslator()
 
     private let settings: LyricsSettings
-    private let player = VoxPlayer()
+    /// 支持的播放器：VOX、音乐、QuickTime
+    private let players = MusicPlayers.all
+    /// 上一次在用的播放器，暂停时也继续跟着它
+    private var activePlayer: String?
     private let lyricsProvider = LyricsProvider()
     private var timer: Timer?
     private var currentTrackID: String?
@@ -58,6 +61,29 @@ final class PlayerMonitor {
         return LRCParser.currentIndex(in: lyricLines, at: time + leadTime)
     }
 
+    // MARK: - 控制播放器
+
+    /// 跳到第几秒（进度条、点歌词都用这个）
+    func seek(to seconds: Double) {
+        guard var song = currentSong, let player = players.first(where: { $0.name == song.player }) else { return }
+        let target = min(max(seconds, 0), song.duration)
+        player.seek(to: target, in: song)
+        // 不等下次询问，界面马上跳过去
+        song.currentTime = target
+        fetchedAt = Date()
+        status = .playing(song)
+    }
+
+    /// 播放 / 暂停
+    func togglePlayPause() {
+        guard var song = currentSong, let player = players.first(where: { $0.name == song.player }) else { return }
+        player.togglePlayPause(song)
+        song.currentTime = estimatedTime(at: .now) ?? song.currentTime
+        song.isPlaying.toggle()
+        fetchedAt = Date()
+        status = .playing(song)
+    }
+
     // MARK: - 定时询问
 
     func start() {
@@ -76,7 +102,7 @@ final class PlayerMonitor {
     }
 
     private func refresh() {
-        let newStatus = player.fetchStatus()
+        let newStatus = pickStatus()
         fetchedAt = Date()
         if newStatus != status { status = newStatus }
 
@@ -85,6 +111,40 @@ final class PlayerMonitor {
             currentTrackID = song.trackID
             loadLyrics(for: song)
         }
+    }
+
+    /// 问每个打开着的播放器，挑出最该显示的那个
+    private func pickStatus() -> PlayerStatus {
+        let results = players.filter(\.isRunning).map { (name: $0.name, status: $0.fetchStatus()) }
+        guard !results.isEmpty else { return .notRunning }
+
+        func song(_ status: PlayerStatus) -> NowPlaying? {
+            if case .playing(let song) = status { return song }
+            return nil
+        }
+
+        // 1. 正在出声的那个
+        if let hit = results.first(where: { song($0.status)?.isPlaying == true }) {
+            activePlayer = hit.name
+            return hit.status
+        }
+        // 2. 上一次在用的那个（比如暂停了）
+        if let hit = results.first(where: { $0.name == activePlayer }), song(hit.status) != nil {
+            return hit.status
+        }
+        // 3. 任何一个暂停着本地歌的
+        if let hit = results.first(where: { song($0.status) != nil }) {
+            activePlayer = hit.name
+            return hit.status
+        }
+        // 4. 在线歌曲 → 出错 → 没有歌
+        if let hit = results.first(where: { if case .notLocal = $0.status { return true }; return false }) {
+            return hit.status
+        }
+        if let hit = results.first(where: { if case .failed = $0.status { return true }; return false }) {
+            return hit.status
+        }
+        return .idle
     }
 
     private func loadLyrics(for song: NowPlaying) {
@@ -108,7 +168,7 @@ final class PlayerMonitor {
     /// 把拖进来的 LRC 文件绑定到正在播放的歌。成功返回 nil，失败返回原因
     func importLyrics(from url: URL) -> String? {
         guard let song = currentSong else {
-            return tr("请先在 VOX 里播放这首歌，再把歌词拖进来", "Play the song in VOX first, then drop the lyrics in")
+            return tr("请先播放这首歌，再把歌词拖进来", "Play the song first, then drop the lyrics in")
         }
         guard let data = try? Data(contentsOf: url), let text = LyricsProvider.decode(data) else {
             return tr("读不了这个文件", "Can’t read this file")

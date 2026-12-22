@@ -19,11 +19,13 @@ struct ContentView: View {
         Group {
             switch monitor.status {
             case .notRunning:
-                ContentUnavailableView(tr("VOX 没有打开", "VOX is not open"), systemImage: "music.note",
-                                       description: Text(tr("打开 VOX，播放一首本地歌曲", "Open VOX and play a song from your Mac")))
+                ContentUnavailableView(tr("没有打开播放器", "No player is open"), systemImage: "music.note",
+                                       description: Text(tr("用 VOX、音乐或 QuickTime 播放一首本地歌曲",
+                                                            "Play a song from your Mac in VOX, Music or QuickTime")))
             case .idle:
-                ContentUnavailableView(tr("VOX 没有在播放", "Nothing is playing"), systemImage: "pause.circle",
-                                       description: Text(tr("在 VOX 里播放一首本地歌曲", "Play a song from your Mac in VOX")))
+                ContentUnavailableView(tr("没有在播放", "Nothing is playing"), systemImage: "pause.circle",
+                                       description: Text(tr("在 VOX、音乐或 QuickTime 里播放一首本地歌曲",
+                                                            "Play a song from your Mac in VOX, Music or QuickTime")))
             case .notLocal(let title):
                 ContentUnavailableView(tr("只支持本地歌曲", "Local songs only"), systemImage: "icloud.slash",
                                        description: Text(tr("「\(title)」不是电脑上的音频文件",
@@ -125,14 +127,21 @@ struct ContentView: View {
     /// 顶部：歌名、歌手、进度
     private func header(_ song: NowPlaying) -> some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(LinearGradient(colors: accent, startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 40, height: 40)
-                .overlay {
-                    Image(systemName: "music.note")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                }
+            // 点一下：播放 / 暂停
+            Button {
+                monitor.togglePlayPause()
+            } label: {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(LinearGradient(colors: accent, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 40, height: 40)
+                    .overlay {
+                        Image(systemName: song.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+            }
+            .buttonStyle(.plain)
+            .help(song.isPlaying ? tr("暂停", "Pause") : tr("播放", "Play"))
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
@@ -147,13 +156,15 @@ struct ContentView: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Text("\(timeText(song.currentTime)) / \(timeText(song.duration))")
+                    Text("\(song.player) · \(timeText(song.currentTime)) / \(timeText(song.duration))")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(otherColor)
                 }
                 ProgressBar(fraction: song.duration > 0 ? song.currentTime / song.duration : 0,
                             colors: accent,
-                            trackColor: otherColor.opacity(0.2))
+                            trackColor: otherColor.opacity(0.2)) { fraction in
+                    monitor.seek(to: fraction * song.duration)
+                }
             }
         }
     }
@@ -222,6 +233,12 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        // 点上一句 / 下一句：跳到那句开始唱的地方
+        .onTapGesture {
+            if let line { monitor.seek(to: line.time) }
+        }
+        .help(line == nil ? "" : tr("点一下跳到这一句", "Click to jump to this line"))
     }
 
     private func footer(_ lyrics: LoadedLyrics) -> some View {
@@ -259,22 +276,54 @@ struct GlassWindow: ViewModifier {
     }
 }
 
-/// 细的圆角进度条
+/// 细的圆角进度条；可以点击或拖动来跳进度
 struct ProgressBar: View {
     let fraction: Double
     var colors: [Color] = [.pink, .purple]
     var trackColor: Color = .gray.opacity(0.2)
+    /// 松开鼠标时调用，参数是 0~1 的位置；不传就不能拖
+    var onSeek: ((Double) -> Void)? = nil
+
+    /// 拖动中的位置（还没松手）
+    @State private var dragFraction: Double?
+    @State private var hovering = false
 
     var body: some View {
         GeometryReader { geometry in
+            let shown = min(max(dragFraction ?? fraction, 0), 1)
+            let width = geometry.size.width
             ZStack(alignment: .leading) {
                 Capsule().fill(trackColor)
                 Capsule()
                     .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
-                    .frame(width: geometry.size.width * min(max(fraction, 0), 1))
+                    .frame(width: width * shown)
+                if onSeek != nil, hovering || dragFraction != nil {
+                    Circle()
+                        .fill(.white)
+                        .shadow(radius: 1)
+                        .frame(width: 10, height: 10)
+                        .offset(x: width * shown - 5)
+                }
             }
+            .frame(height: hovering || dragFraction != nil ? 6 : 4)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard onSeek != nil, width > 0 else { return }
+                        dragFraction = value.location.x / width
+                    }
+                    .onEnded { value in
+                        guard let onSeek, width > 0 else { return }
+                        onSeek(min(max(value.location.x / width, 0), 1))
+                        dragFraction = nil
+                    }
+            )
         }
-        .frame(height: 4)
+        .frame(height: 12)   // 比看起来的粗一点，好点中
+        .animation(.easeOut(duration: 0.15), value: hovering)
     }
 }
 
