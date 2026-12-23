@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// 显示一句歌词。style 为 nil 时不注音；否则按"上方小字"或"括号"注音（日文标假名，中文标拼音）
+/// sung 不为 nil 时是卡拉 OK 模式：已经唱过的部分像 KTV 一样，从左到右慢慢换成 sungColor
 struct FuriganaText: View {
     let text: String
     var fontSize: Double = 17
@@ -8,24 +9,81 @@ struct FuriganaText: View {
     var color: Color = .primary
     var style: RubyStyle? = .inline
     var design: Font.Design = .default
+    /// 卡拉 OK：已经唱到第几个字（可以是小数，例如 3.4 = 第 4 个字唱了 40%）；nil = 不高亮
+    var sung: Double? = nil
+    var sungColor: Color = .pink
+
+    private var font: Font { .system(size: fontSize, weight: weight, design: design) }
 
     var body: some View {
-        switch style {
-        case .none:
-            Text(text)
-                .font(.system(size: fontSize, weight: weight, design: design))
-                .foregroundStyle(color)
-                .fixedSize(horizontal: false, vertical: true)
-        case .above:
-            aboveStyle(Furigana.annotate(text))
-        case .inline:
-            // 中文拼音固定标在头顶；括号样式只给日文用
-            if Furigana.isChinese(text) {
-                aboveStyle(Furigana.annotate(text))
+        let segments = Furigana.annotate(text)
+        let useAbove = style == .above || (style == .inline && Furigana.isChinese(text))
+
+        Group {
+            if style == nil {
+                plainStyle
+            } else if useAbove {
+                aboveStyle(segments)
             } else {
-                inlineStyle(Furigana.annotate(text))
+                inlineStyle(segments)
             }
         }
+        // 卡拉 OK：文字先画成白色，再由 KaraokeRenderer 染成"原色 / 唱过的颜色"
+        .modifier(KaraokeModifier(sung: sung, base: color, highlight: sungColor))
+    }
+
+    /// 卡拉 OK 模式下文字用白色（再由渲染器染色）；平时直接用原色
+    private var inkColor: Color { sung == nil ? color : .white }
+
+    // MARK: - 给每个字标上"第几个字"，渲染器靠它决定染多少
+
+    /// 一段文字：每个字单独标位置（start 起，每字 1）
+    private func indexed(_ string: String, start: Int, opacity: Double = 1) -> Text {
+        guard sung != nil else {
+            return Text(string).foregroundColor(inkColor.opacity(opacity))
+        }
+        var result = Text("")
+        for (k, ch) in string.enumerated() {
+            result = result + Text(String(ch))
+                .foregroundColor(inkColor.opacity(opacity))
+                .customAttribute(KaraokeIndex(start: Double(start + k), length: 1))
+        }
+        return result
+    }
+
+    /// 读音（假名 / 拼音）：跟着它上面的汉字一起染色，按比例分到每个读音字母上
+    private func indexedReading(_ reading: String, baseStart: Int, baseLength: Int, opacity: Double = 1) -> Text {
+        guard sung != nil else {
+            return Text(reading).foregroundColor(inkColor.opacity(opacity))
+        }
+        let chars = Array(reading)
+        let step = Double(baseLength) / Double(max(chars.count, 1))
+        var result = Text("")
+        for (k, ch) in chars.enumerated() {
+            result = result + Text(String(ch))
+                .foregroundColor(inkColor.opacity(opacity))
+                .customAttribute(KaraokeIndex(start: Double(baseStart) + step * Double(k), length: step))
+        }
+        return result
+    }
+
+    /// 每一段在原文里从第几个字开始
+    private func offsets(_ segments: [RubySegment]) -> [Int] {
+        var result: [Int] = []
+        var position = 0
+        for segment in segments {
+            result.append(position)
+            position += segment.base.count
+        }
+        return result
+    }
+
+    // MARK: - 不注音
+
+    private var plainStyle: some View {
+        indexed(text, start: 0)
+            .font(font)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 括号样式的纯文字版本，例如「隠(かく)して」，用来估算宽度
@@ -43,43 +101,44 @@ struct FuriganaText: View {
         let usesPinyin = segments.contains { $0.reading.map(Self.isLatin) ?? false }
         let hasReading = segments.contains { $0.reading != nil }
         let rubySize = fontSize * (usesPinyin ? 0.42 : 0.5)
+        let rubyFont = Font.system(size: rubySize, weight: weight, design: design)
+        let starts = offsets(segments)
 
         if usesPinyin {
             HStack(alignment: .bottom, spacing: 0) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                     if let reading = segment.reading {
                         VStack(spacing: 0) {
-                            Text(reading)
-                                .font(.system(size: rubySize, weight: weight, design: design))
+                            indexedReading(reading, baseStart: starts[index], baseLength: segment.base.count)
+                                .font(rubyFont)
                                 .lineLimit(1)
                                 .fixedSize()
-                            Text(segment.base)
-                                .font(.system(size: fontSize, weight: weight, design: design))
+                            indexed(segment.base, start: starts[index])
+                                .font(font)
                                 .lineLimit(1)
                                 .fixedSize()
                         }
                         .padding(.horizontal, fontSize * 0.04)
                     } else {
-                        Text(segment.base)
-                            .font(.system(size: fontSize, weight: weight, design: design))
+                        indexed(segment.base, start: starts[index])
+                            .font(font)
                             .lineLimit(1)
                             .fixedSize()
                     }
                 }
             }
-            .foregroundStyle(color)
         } else {
             HStack(alignment: .bottom, spacing: 0) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                    Text(segment.base)
-                        .font(.system(size: fontSize, weight: weight, design: design))
+                ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                    indexed(segment.base, start: starts[index])
+                        .font(font)
                         .lineLimit(1)
                         .fixedSize()
                         // 假名浮在汉字上方，比汉字宽时可以稍微超出，不会把后面的字挤开
                         .overlay(alignment: .top) {
                             if let reading = segment.reading {
-                                Text(reading)
-                                    .font(.system(size: rubySize, weight: weight, design: design))
+                                indexedReading(reading, baseStart: starts[index], baseLength: segment.base.count)
+                                    .font(rubyFont)
                                     .lineLimit(1)
                                     .fixedSize()
                                     .offset(y: -rubySize * 1.15)
@@ -88,7 +147,6 @@ struct FuriganaText: View {
                 }
             }
             .padding(.top, hasReading ? rubySize * 1.15 : 0)   // 给上方的假名留位置
-            .foregroundStyle(color)
         }
     }
 
@@ -100,18 +158,77 @@ struct FuriganaText: View {
     // MARK: - 括号：漢字(かな)
 
     private func inlineStyle(_ segments: [RubySegment]) -> some View {
-        var result = AttributedString()
-        for segment in segments {
-            result += AttributedString(segment.base)
+        var result = Text("")
+        for (segment, start) in zip(segments, offsets(segments)) {
+            result = result + indexed(segment.base, start: start)
             if let reading = segment.reading {
-                var part = AttributedString("(\(reading))")
-                part.foregroundColor = color.opacity(0.7)   // 括号里的假名颜色稍淡，方便区分
-                result += part
+                // 括号里的假名颜色稍淡，方便区分；括号跟着假名一起染色
+                result = result + indexedReading("(\(reading))", baseStart: start,
+                                                 baseLength: segment.base.count, opacity: 0.7)
             }
         }
-        return Text(result)
-            .font(.system(size: fontSize, weight: weight, design: design))
-            .foregroundStyle(color)
+        return result
+            .font(font)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - 卡拉 OK 渲染
+
+/// 记在每个字上：它在整句里的位置（第几个字，占多长）
+struct KaraokeIndex: TextAttribute {
+    let start: Double
+    let length: Double
+}
+
+/// sung 不为 nil 时才套上卡拉 OK 渲染器
+private struct KaraokeModifier: ViewModifier {
+    let sung: Double?
+    let base: Color
+    let highlight: Color
+
+    func body(content: Content) -> some View {
+        if let sung {
+            content.textRenderer(KaraokeRenderer(sung: sung, base: base, highlight: highlight))
+        } else {
+            content
+        }
+    }
+}
+
+/// 像 KTV 一样：每个字先画成原色，再把"已经唱过的部分"从左到右盖上高亮色
+struct KaraokeRenderer: TextRenderer {
+    var sung: Double
+    let base: Color
+    let highlight: Color
+
+    var animatableData: Double {
+        get { sung }
+        set { sung = newValue }
+    }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                // 文字本来是白色，用"颜色相乘"染成想要的颜色（透明度也会保留）
+                var normal = context
+                normal.addFilter(.colorMultiply(base))
+                normal.draw(run)
+
+                guard let index = run[KaraokeIndex.self] else { continue }
+                let fraction = min(max((sung - index.start) / max(index.length, 0.001), 0), 1)
+                guard fraction > 0 else { continue }
+
+                let bounds = run.typographicBounds.rect
+                var sungPart = context
+                // 只露出左边唱过的那一截（上下多留一点，避免切到字的边）
+                sungPart.clip(to: Path(CGRect(x: bounds.minX - 1,
+                                              y: bounds.minY - bounds.height,
+                                              width: bounds.width * fraction + (fraction >= 1 ? 2 : 0),
+                                              height: bounds.height * 3)))
+                sungPart.addFilter(.colorMultiply(highlight))
+                sungPart.draw(run)
+            }
+        }
     }
 }

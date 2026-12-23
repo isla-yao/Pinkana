@@ -113,6 +113,24 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // MARK: AI（实验功能）
+            Section(tr("AI（实验功能）", "AI (Experimental)")) {
+                Toggle(tr("AI 校准歌词时间", "AI lyric timing"), isOn: $settings.aiAlign)
+                Toggle(tr("卡拉 OK 逐字高亮", "Karaoke word highlight"), isOn: $settings.karaoke)
+                    .disabled(!settings.aiAlign)
+                if AIAligner.isInstalled {
+                    Text(tr("AI 会在你的电脑上听歌，找出每句、每个字实际唱出来的时间。每首歌第一次播放时在后台分析 1～2 分钟，结果会保存下来。",
+                            "AI listens to the song on your Mac to find when each line and word is sung. The first play of each song takes 1–2 minutes in the background; results are saved."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(tr("需要先在终端装好 PinkanaLab（~/PinkanaLab），并放入 pinkana_align.py",
+                            "Requires PinkanaLab (~/PinkanaLab) set up in Terminal, with pinkana_align.py"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
             // MARK: 桌面歌词
             Section(tr("桌面歌词", "Desktop Lyrics")) {
                 Text(tr("按住歌词可以拖动位置；鼠标移到歌词上，可以直接改大小和颜色",
@@ -124,6 +142,8 @@ struct SettingsView: View {
                     Text(tr("大小", "Size"))
                 }
                 ColorPicker(tr("文字颜色", "Text color"), selection: $settings.textColor)
+                ColorPicker(tr("唱过的字（卡拉 OK）", "Sung words (karaoke)"), selection: $settings.karaokeColor)
+                    .disabled(!settings.aiAlign || !settings.karaoke)
                 ColorPicker(tr("描边颜色", "Outline color"), selection: $settings.strokeColor)
 
                 Button(tr("重置位置（屏幕下方正中间）", "Reset Position")) {

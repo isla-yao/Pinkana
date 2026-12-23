@@ -13,6 +13,10 @@ final class PlayerMonitor {
     /// 机器翻译（主窗口和桌面歌词共用）
     let translator = LyricsTranslator()
 
+    /// AI 校准歌词时间（实验功能）
+    let aligner = AIAligner()
+    private var alignTask: Task<Void, Never>?
+
     private let settings: LyricsSettings
     /// 支持的播放器：VOX、音乐、QuickTime
     private let players = MusicPlayers.all
@@ -26,6 +30,7 @@ final class PlayerMonitor {
     init(settings: LyricsSettings) {
         self.settings = settings
         observeTranslationSetting()
+        observeAISetting()
     }
 
     // MARK: - 给界面用的
@@ -58,7 +63,16 @@ final class PlayerMonitor {
     /// 某一刻应该显示第几行（已加上"提前量"）
     func currentLineIndex(at date: Date, leadTime: Double) -> Int? {
         guard let time = estimatedTime(at: date) else { return nil }
-        return LRCParser.currentIndex(in: lyricLines, at: time + leadTime)
+        let lines = lyricLines
+        guard let index = LRCParser.currentIndex(in: lines, at: time + leadTime) else { return nil }
+
+        // 有逐字时间时：上一句还没唱完，就先别换到下一句
+        // （提前量会把快歌、拖长音的尾巴切掉），最晚在下一句真正开始时换
+        if index > 0, time < lines[index].time,
+           let until = lines[index - 1].sungUntil, time < until {
+            return index - 1
+        }
+        return index
     }
 
     // MARK: - 控制播放器
@@ -149,6 +163,8 @@ final class PlayerMonitor {
 
     private func loadLyrics(for song: NowPlaying) {
         lyricsTask?.cancel()
+        alignTask?.cancel()
+        aligner.reset()
         lyricsState = .loading
         let provider = lyricsProvider
         lyricsTask = Task {
@@ -157,6 +173,7 @@ final class PlayerMonitor {
             if let result {
                 self.lyricsState = .loaded(result)
                 self.requestTranslationIfNeeded()
+                self.runAIAlignIfNeeded()
             } else {
                 self.lyricsState = .notFound
             }
@@ -191,6 +208,7 @@ final class PlayerMonitor {
             lyricsTask?.cancel()
             lyricsState = .loaded(LoadedLyrics(lines: lines, source: .manual, text: text))
             requestTranslationIfNeeded()
+            runAIAlignIfNeeded()
         }
         return nil
     }
@@ -204,6 +222,43 @@ final class PlayerMonitor {
     func removeManualLyrics(for song: NowPlaying) {
         lyricsProvider.deleteManual(for: song)
         if song.trackID == currentTrackID { loadLyrics(for: song) }
+    }
+
+    // MARK: - AI 校准
+
+    /// 打开了 AI 校准，就在后台让 AI 听这首歌，算好以后换上更准的时间和逐字时间
+    private func runAIAlignIfNeeded() {
+        alignTask?.cancel()
+        aligner.cancel()
+        guard settings.aiAlign,
+              let song = currentSong,
+              case .loaded(let lyrics) = lyricsState,
+              lyrics.lines.first?.words == nil   // 已经校准过
+        else { return }
+
+        let trackID = song.trackID
+        alignTask = Task {
+            guard let aligned = await aligner.align(song: song, lines: lyrics.lines) else { return }
+            // 算的过程中换了歌、换了歌词，就不用了
+            guard !Task.isCancelled,
+                  self.currentTrackID == trackID,
+                  case .loaded(let now) = self.lyricsState,
+                  now.text == lyrics.text
+            else { return }
+            self.lyricsState = .loaded(LoadedLyrics(lines: aligned, source: now.source, text: now.text))
+        }
+    }
+
+    /// 打开"AI 校准"开关时，马上校准当前这首歌
+    private func observeAISetting() {
+        withObservationTracking {
+            _ = settings.aiAlign
+        } onChange: {
+            Task { @MainActor in
+                self.runAIAlignIfNeeded()
+                self.observeAISetting()
+            }
+        }
     }
 
     // MARK: - 翻译

@@ -224,6 +224,18 @@ final class LyricsSettings {
         didSet { UserDefaults.standard.set(leadTime, forKey: "leadTime") }
     }
 
+    // MARK: - AI（实验功能）
+
+    /// 用 AI 听歌，校准每句歌词的时间
+    var aiAlign: Bool {
+        didSet { UserDefaults.standard.set(aiAlign, forKey: "aiAlign") }
+    }
+
+    /// 卡拉 OK：唱到哪个字，哪个字变色（需要 AI 校准）
+    var karaoke: Bool {
+        didSet { UserDefaults.standard.set(karaoke, forKey: "karaoke") }
+    }
+
     // MARK: - 桌面歌词外观
 
     var fontDesign: LyricsFont {
@@ -254,6 +266,11 @@ final class LyricsSettings {
         didSet { UserDefaults.standard.set(showBackground, forKey: "showBackground") }
     }
 
+    /// 桌面歌词卡拉 OK：已经唱过的字的颜色
+    var karaokeColor: Color {
+        didSet { Self.save(karaokeColor, key: "karaokeColor") }
+    }
+
     var textColor: Color {
         didSet { Self.save(textColor, key: "textColor") }
     }
@@ -277,6 +294,8 @@ final class LyricsSettings {
         desktopEnabled   = d.object(forKey: "desktopEnabled") as? Bool ?? true
         desktopLocked    = d.object(forKey: "desktopLocked") as? Bool ?? true
         leadTime         = d.object(forKey: "leadTime") as? Double ?? 0.5
+        aiAlign          = d.object(forKey: "aiAlign") as? Bool ?? false
+        karaoke          = d.object(forKey: "karaoke") as? Bool ?? true
         windowTheme      = WindowTheme(rawValue: d.string(forKey: "windowTheme") ?? "") ?? .system
         customFill       = CustomFill(rawValue: d.string(forKey: "customFill") ?? "") ?? .color
         customOpacity    = d.object(forKey: "customOpacity") as? Double ?? 1
@@ -291,6 +310,7 @@ final class LyricsSettings {
         strokeWidth      = d.object(forKey: "strokeWidth") as? Double ?? 1.0
         showBackground   = d.object(forKey: "showBackground") as? Bool ?? false
         textColor        = Self.loadColor("textColor") ?? .white
+        karaokeColor     = Self.loadColor("karaokeColor") ?? Color(hex: 0x4FC3F7)
         strokeColor      = Self.loadColor("strokeColor") ?? .black
         backgroundColor  = Self.loadColor("backgroundColor") ?? Color.black.opacity(0.35)
     }

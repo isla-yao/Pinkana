@@ -125,11 +125,27 @@ struct DesktopLyricsView: View {
 
     var body: some View {
         // 每 0.1 秒刷新一次，换行更及时
-        TimelineView(.periodic(from: .now, by: 0.1)) { context in
-            content(for: currentLine(at: context.date))
+        // 卡拉 OK 时每秒刷新 30 次，颜色才会平滑地覆盖过去；平时 0.1 秒一次就够
+        TimelineView(.animation(minimumInterval: settings.karaoke && settings.aiAlign ? 1.0 / 30 : 0.1)) { context in
+            let line = currentLine(at: context.date)
+            // 卡拉 OK：这句已经唱到第几个字（可以是小数），要在下一句开始前盖满
+            let sung = settings.karaoke
+                ? line?.sungProgress(at: monitor.estimatedTime(at: context.date) ?? 0,
+                                     deadline: nextLineTime(after: line))
+                : nil
+            content(for: line, sung: sung)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .modifier(TranslationRunner(translator: monitor.translator))
+    }
+
+    /// 下一句开始的时间
+    private func nextLineTime(after line: LyricLine?) -> Double? {
+        let lines = monitor.lyricLines
+        guard let line, let index = lines.firstIndex(where: { $0.id == line.id }),
+              lines.indices.contains(index + 1)
+        else { return nil }
+        return lines[index + 1].time
     }
 
     private func currentLine(at date: Date) -> LyricLine? {
@@ -141,7 +157,7 @@ struct DesktopLyricsView: View {
     }
 
     @ViewBuilder
-    private func content(for line: LyricLine?) -> some View {
+    private func content(for line: LyricLine?, sung: Double?) -> some View {
         if let line, !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
             VStack(spacing: 8) {
                 // 按钮：平时隐藏，鼠标移上来或单击歌词时出现
@@ -149,7 +165,7 @@ struct DesktopLyricsView: View {
                     .opacity(showControls ? 1 : 0)
                     .allowsHitTesting(showControls)
 
-                lyricBox(for: line)
+                lyricBox(for: line, sung: sung)
                     .background(
                         // 几乎透明的底，鼠标在字和字之间时也算"在歌词上"；按钮出现时稍微加深
                         RoundedRectangle(cornerRadius: 14)
@@ -185,9 +201,10 @@ struct DesktopLyricsView: View {
 
     // MARK: - 歌词框
 
-    private func lyricBox(for line: LyricLine) -> some View {
+    private func lyricBox(for line: LyricLine, sung: Double?) -> some View {
         let style: RubyStyle? = settings.showFurigana ? settings.rubyStyle : nil
         let rows = rows(for: line.text, style: style)
+        let starts = Self.rowStarts(rows, in: line.text)
 
         return VStack(spacing: 6) {
             ForEach(rows.indices, id: \.self) { i in
@@ -196,7 +213,10 @@ struct DesktopLyricsView: View {
                              weight: .bold,
                              color: settings.textColor,
                              style: style,
-                             design: settings.fontDesign.design)
+                             design: settings.fontDesign.design,
+                             // 拆成两行时，第二行要减掉第一行的字数
+                             sung: sung.map { min(max($0 - Double(starts[i]), 0), Double(rows[i].count)) },
+                             sungColor: settings.karaokeColor)
             }
             if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
                 Text(translation)
@@ -212,6 +232,24 @@ struct DesktopLyricsView: View {
                 RoundedRectangle(cornerRadius: 14).fill(settings.backgroundColor)
             }
         }
+    }
+
+    /// 每一行在整句里从第几个字开始
+    private static func rowStarts(_ rows: [String], in text: String) -> [Int] {
+        let chars = Array(text)
+        var result: [Int] = []
+        var cursor = 0
+        for row in rows {
+            let target = Array(row)
+            var found = cursor
+            while found + target.count <= chars.count, Array(chars[found..<(found + target.count)]) != target {
+                found += 1
+            }
+            if found + target.count > chars.count { found = cursor }
+            result.append(found)
+            cursor = found + target.count
+        }
+        return result
     }
 
     /// 一句太长、超过屏幕宽度时，拆成两行
@@ -271,6 +309,12 @@ struct DesktopEditBar: View {
                 AppActions.showMainWindow()
             }
             .help(tr("主窗口", "Main window"))
+
+            // 关掉桌面歌词（想再打开：主窗口工具栏，或者菜单栏 ♪ → 桌面歌词）
+            BarButton(title: nil, icon: "xmark") {
+                settings.desktopEnabled = false
+            }
+            .help(tr("关闭桌面歌词", "Close desktop lyrics"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

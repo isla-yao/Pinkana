@@ -227,7 +227,9 @@ struct ContentView: View {
                         // 上下留空，第一句和最后一句也能停在中间
                         Color.clear.frame(height: 90)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
-                            lineRow(line, isCurrent: index == playing)
+                            lineRow(line, isCurrent: index == playing,
+                                    karaoke: index == playing && settings.karaoke && line.words != nil,
+                                    deadline: lyrics.lines.indices.contains(index + 1) ? lyrics.lines[index + 1].time : nil)
                                 .id(index)
                         }
                         Color.clear.frame(height: 90)
@@ -286,9 +288,11 @@ struct ContentView: View {
     }
 
     /// 一行歌词：正在唱的大而清楚，其他小而淡。鼠标移上去，旁边出现 ▶ 从这句开始播放
-    private func lineRow(_ line: LyricLine, isCurrent: Bool) -> some View {
+    private func lineRow(_ line: LyricLine, isCurrent: Bool, karaoke: Bool, deadline: Double?) -> some View {
         LyricRowView(line: line,
                      isCurrent: isCurrent,
+                     karaoke: karaoke,
+                     deadline: deadline,
                      currentColor: currentColor,
                      otherColor: otherColor,
                      accent: accent.first ?? .pink) {
@@ -298,9 +302,29 @@ struct ContentView: View {
         }
     }
 
+    /// AI 校准的状态
+    @ViewBuilder
+    private var aiStatus: some View {
+        switch monitor.aligner.status {
+        case .idle:
+            EmptyView()
+        case .running:
+            Label(tr("AI 校准中：\(monitor.aligner.progress)", "AI timing: \(monitor.aligner.progress)"),
+                  systemImage: "waveform")
+        case .done:
+            Label(tr("AI 已校准", "AI timed"), systemImage: "waveform.badge.checkmark")
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+        }
+    }
+
     private func footer(_ lyrics: LoadedLyrics) -> some View {
         HStack(spacing: 12) {
             Label(lyrics.source.title, systemImage: "text.quote")
+            if settings.aiAlign {
+                aiStatus
+            }
             if settings.showTranslation, monitor.translator.usesMachineTranslation(lyrics.lines) {
                 Label(tr("macOS 翻译，仅供参考", "Machine translation by macOS"), systemImage: "character.bubble")
             }
@@ -327,6 +351,10 @@ struct LyricRowView: View {
 
     let line: LyricLine
     let isCurrent: Bool
+    /// 卡拉 OK：这句要不要逐字变色
+    let karaoke: Bool
+    /// 下一句开始的时间（这句的颜色要在这之前盖满）
+    let deadline: Double?
     let currentColor: Color
     let otherColor: Color
     let accent: Color
@@ -335,18 +363,15 @@ struct LyricRowView: View {
     @State private var hovering = false
 
     var body: some View {
-        let fontSize: Double = isCurrent ? 21 : 15
-
-        VStack(spacing: 6) {
-            FuriganaText(text: line.text.isEmpty ? "♪" : line.text,
-                         fontSize: fontSize,
-                         weight: isCurrent ? .bold : .regular,
-                         color: isCurrent ? currentColor : otherColor.opacity(0.85),
-                         style: settings.showFurigana ? settings.rubyStyle : nil)
-            if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
-                Text(translation)
-                    .font(.system(size: fontSize * 0.62))
-                    .foregroundStyle(otherColor)
+        Group {
+            if karaoke {
+                // 卡拉 OK：每秒刷新 30 次，颜色才会平滑地覆盖过去
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                    lineContent(sung: line.sungProgress(at: monitor.estimatedTime(at: context.date) ?? 0,
+                                                      deadline: deadline))
+                }
+            } else {
+                lineContent(sung: nil)
             }
         }
         .multilineTextAlignment(.center)
@@ -387,6 +412,25 @@ struct LyricRowView: View {
     private static func timeText(_ seconds: Double) -> String {
         let s = Int(seconds)
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// 歌词原文 + 翻译
+    private func lineContent(sung: Double?) -> some View {
+        let fontSize: Double = isCurrent ? 21 : 15
+        return VStack(spacing: 6) {
+            FuriganaText(text: line.text.isEmpty ? "♪" : line.text,
+                         fontSize: fontSize,
+                         weight: isCurrent ? .bold : .regular,
+                         color: isCurrent ? currentColor : otherColor.opacity(0.85),
+                         style: settings.showFurigana ? settings.rubyStyle : nil,
+                         sung: sung,
+                         sungColor: accent)
+            if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
+                Text(translation)
+                    .font(.system(size: fontSize * 0.62))
+                    .foregroundStyle(otherColor)
+            }
+        }
     }
 }
 
