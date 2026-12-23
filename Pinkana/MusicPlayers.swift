@@ -43,9 +43,10 @@ struct VoxPlayer: MusicPlayerBridge {
             guard let fileURL = AppCheck.localFile(fromURLString: url) else {
                 return .notLocal(title: title)
             }
+            let info = SongInfo.repaired(title: title, artist: list.string(2), fileURL: fileURL)
             return .playing(NowPlaying(
-                title: title,
-                artist: list.string(2),
+                title: info.title,
+                artist: info.artist,
                 currentTime: list.double(3),
                 duration: list.double(4),
                 isPlaying: list.int(5) == 1,     // VOX：1 = 播放中，0 = 暂停
@@ -97,14 +98,16 @@ struct AppleMusicPlayer: MusicPlayerBridge {
             guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
                 return .notLocal(title: title)
             }
+            let fileURL = URL(fileURLWithPath: path)
+            let info = SongInfo.repaired(title: title, artist: list.string(3), fileURL: fileURL)
             return .playing(NowPlaying(
-                title: title,
-                artist: list.string(3),
+                title: info.title,
+                artist: info.artist,
                 currentTime: list.double(4),
                 duration: list.double(5),
                 isPlaying: state == "playing",
                 trackID: "music:" + list.string(6),
-                fileURL: URL(fileURLWithPath: path),
+                fileURL: fileURL,
                 player: name))
         } catch {
             return .failed(error.localizedDescription)
@@ -220,36 +223,57 @@ enum AppCheck {
     }
 }
 
-/// 从音频文件读歌名和歌手（给 QuickTime 用）
+/// 歌名和歌手：从文件读、修复乱码
 @MainActor
 enum SongInfo {
     private static var cache: [URL: (title: String, artist: String)] = [:]
 
+    /// QuickTime 用：从文件里的标签读，没有就看文件名
     static func read(from url: URL) -> (title: String, artist: String) {
         if let hit = cache[url] { return hit }
 
-        // 1. 文件里的标签（Spotlight 读出来的 ID3 等信息）
         var title = ""
         var artist = ""
         if let item = MDItemCreateWithURL(nil, url as CFURL) {
             title = (MDItemCopyAttribute(item, kMDItemTitle) as? String) ?? ""
             artist = (MDItemCopyAttribute(item, kMDItemAuthors) as? [String])?.first ?? ""
         }
-
-        // 2. 没有标签就看文件名，例如 "歌名-歌手#abc12.mp3"
-        if title.isEmpty || artist.isEmpty {
-            var base = url.deletingPathExtension().lastPathComponent
-            if let hash = base.lastIndex(of: "#") { base = String(base[..<hash]) }
-            let separator = base.contains(" - ") ? " - " : "-"
-            let parts = base.components(separatedBy: separator)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-            if title.isEmpty { title = parts.first ?? base }
-            if artist.isEmpty, parts.count >= 2 { artist = parts[1] }
-        }
-
-        let result = (title, artist)
+        let result = repaired(title: title, artist: artist, fileURL: url)
         cache[url] = result
         return result
+    }
+
+    /// 播放器给的歌名、歌手如果是空的或乱码，就改用文件名里的
+    static func repaired(title: String, artist: String, fileURL: URL) -> (title: String, artist: String) {
+        let titleBad = title.isEmpty || looksGarbled(title)
+        let artistBad = artist.isEmpty || looksGarbled(artist)
+        guard titleBad || artistBad else { return (title, artist) }
+
+        let fromName = fromFileName(fileURL)
+        return (titleBad ? fromName.title : title,
+                artistBad ? fromName.artist : artist)
+    }
+
+    /// 乱码的特征：没有任何中日文字，却有一堆 ¤ Õ ¿ Ä 这类西欧字母
+    /// （老的日文 / 中文 MP3 标签用 EUC-JP、Shift-JIS、GBK 存，被当成西欧编码读出来就会这样）
+    static func looksGarbled(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
+        guard !scalars.isEmpty else { return false }
+        let hasCJK = scalars.contains { (0x3040...0x9FFF).contains($0.value) || (0xFF00...0xFFEF).contains($0.value) }
+        let latinHigh = scalars.filter { (0x80...0xFF).contains($0.value) }.count
+        return !hasCJK && latinHigh >= 2 && Double(latinHigh) >= Double(scalars.count) * 0.3
+    }
+
+    /// 从文件名拆歌名和歌手，例如 "歌名-歌手#abc12.mp3"、"歌名 - 歌手.mp3"
+    static func fromFileName(_ url: URL) -> (title: String, artist: String) {
+        var base = url.deletingPathExtension().lastPathComponent
+        if let hash = base.lastIndex(of: "#") { base = String(base[..<hash]) }
+        let separator = base.contains(" - ") ? " - " : "-"
+        let parts = base.components(separatedBy: separator)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let title = parts.first ?? base
+        let artist = parts.count >= 2 ? parts[1...].joined(separator: separator) : ""
+        return (title, artist)
     }
 }
 

@@ -8,6 +8,10 @@ struct ContentView: View {
     @State private var isDropTargeted = false
     /// 拖进来的文件导入失败的原因
     @State private var dropError: String?
+    /// 正在滚动歌词
+    @State private var isScrolling = false
+    /// 最后一次滚动歌词的时间
+    @State private var lastScrollAt: Date?
 
     /// 当前主题；"跟随系统"时为 nil
     private var theme: ThemeColors? { settings.themeColors }
@@ -185,60 +189,113 @@ struct ContentView: View {
             ContentUnavailableView {
                 Label(tr("没找到同步歌词", "No synced lyrics found"), systemImage: "text.badge.xmark")
             } description: {
-                Text(tr("把 LRC 文件拖进这个窗口，或者自己粘贴、编辑歌词",
-                        "Drop an LRC file into this window, or paste and edit lyrics yourself"))
+                Text(tr("可以改一下歌名、歌手再搜，或者把 LRC 文件拖进这个窗口",
+                        "Search again with a different title or artist, or drop an LRC file into this window"))
             } actions: {
-                Button(tr("编辑歌词…", "Edit Lyrics…")) {
-                    openWindow(id: "editor")
-                    NSApp.activate()
+                HStack {
+                    Button(tr("搜索歌词…", "Search Lyrics…")) {
+                        openWindow(id: "search")
+                        NSApp.activate()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button(tr("编辑歌词…", "Edit Lyrics…")) {
+                        openWindow(id: "editor")
+                        NSApp.activate()
+                    }
                 }
             }
 
         case .loaded(let lyrics):
-            // 每 0.1 秒刷新一次；已加上"提前量"，歌词比歌声早一点出现
-            TimelineView(.periodic(from: .now, by: 0.1)) { context in
-                let index = monitor.currentLineIndex(at: context.date, leadTime: settings.leadTime) ?? -1
-                VStack(spacing: 16) {
-                    Spacer(minLength: 0)
-                    lineView(lyrics.lines, index - 1, isCurrent: false)
-                    lineView(lyrics.lines, index, isCurrent: true)
-                    lineView(lyrics.lines, index + 1, isCurrent: false)
-                    Spacer(minLength: 0)
-                    footer(lyrics)
+            lyricsList(lyrics)
+        }
+    }
+
+    // MARK: - 可以滚动的歌词列表（像手机上的歌词）
+
+    /// 用户最后一次滚动歌词的时间；滚动后 4 秒内不自动跟随
+    private static let browseTimeout: TimeInterval = 4
+
+    private func lyricsList(_ lyrics: LoadedLyrics) -> some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            let playing = monitor.currentLineIndex(at: context.date, leadTime: settings.leadTime) ?? -1
+            let browsing = isScrolling
+                || (lastScrollAt.map { context.date.timeIntervalSince($0) < Self.browseTimeout } ?? false)
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 14) {
+                        // 上下留空，第一句和最后一句也能停在中间
+                        Color.clear.frame(height: 90)
+                        ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
+                            lineRow(line, isCurrent: index == playing)
+                                .id(index)
+                        }
+                        Color.clear.frame(height: 90)
+                    }
+                    .padding(.horizontal, 20)
                 }
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .animation(.easeOut(duration: 0.25), value: index)
+                .scrollIndicators(.never)
+                // 用手指 / 鼠标滚动时进入"浏览"状态，不自动跟随
+                .onScrollPhaseChange { _, phase in
+                    switch phase {
+                    case .tracking, .interacting, .decelerating:
+                        isScrolling = true
+                        lastScrollAt = .now
+                    case .idle:
+                        if isScrolling { lastScrollAt = .now }
+                        isScrolling = false
+                    default:
+                        break
+                    }
+                }
+                // 没在浏览时，正在唱的那句自动滚到中间
+                .onChange(of: playing) {
+                    guard !browsing, playing >= 0 else { return }
+                    withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(playing, anchor: .center) }
+                }
+                // 浏览结束（4 秒没动），滚回正在唱的那句
+                .onChange(of: browsing) {
+                    guard !browsing, playing >= 0 else { return }
+                    withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(playing, anchor: .center) }
+                }
+                .onAppear {
+                    if playing >= 0 { proxy.scrollTo(playing, anchor: .center) }
+                }
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: 6) {
+                        if browsing, playing >= 0 {
+                            Button {
+                                lastScrollAt = nil
+                                withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(playing, anchor: .center) }
+                            } label: {
+                                Label(tr("回到正在唱的", "Back to current line"), systemImage: "arrow.uturn.down")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .transition(.opacity)
+                        }
+                        footer(lyrics)
+                    }
+                    .padding(.bottom, 8)
+                }
             }
         }
     }
 
-    /// 一行歌词：当前句大而清楚，前后句小而淡；翻译在下面
-    @ViewBuilder
-    private func lineView(_ lines: [LyricLine], _ index: Int, isCurrent: Bool) -> some View {
-        let line = lines.indices.contains(index) ? lines[index] : nil
-        let fontSize: Double = isCurrent ? 21 : 14
-
-        VStack(spacing: 6) {
-            FuriganaText(text: line?.text ?? " ",
-                         fontSize: fontSize,
-                         weight: isCurrent ? .bold : .regular,
-                         color: isCurrent ? currentColor : otherColor,
-                         style: settings.showFurigana ? settings.rubyStyle : nil)
-            if settings.showTranslation, let line, let translation = monitor.translator.translation(for: line) {
-                Text(translation)
-                    .font(.system(size: fontSize * 0.62))
-                    .foregroundStyle(otherColor)
-            }
+    /// 一行歌词：正在唱的大而清楚，其他小而淡。鼠标移上去，旁边出现 ▶ 从这句开始播放
+    private func lineRow(_ line: LyricLine, isCurrent: Bool) -> some View {
+        LyricRowView(line: line,
+                     isCurrent: isCurrent,
+                     currentColor: currentColor,
+                     otherColor: otherColor,
+                     accent: accent.first ?? .pink) {
+            // 从这句的开头放（稍微提前一点，第一个字不会被切掉）
+            lastScrollAt = nil
+            monitor.seek(to: max(line.time - 0.3, 0))
         }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        // 点上一句 / 下一句：跳到那句开始唱的地方
-        .onTapGesture {
-            if let line { monitor.seek(to: line.time) }
-        }
-        .help(line == nil ? "" : tr("点一下跳到这一句", "Click to jump to this line"))
     }
 
     private func footer(_ lyrics: LoadedLyrics) -> some View {
@@ -258,6 +315,76 @@ struct ContentView: View {
 
     /// 把秒数变成 "4:29" 这种格式
     private func timeText(_ seconds: Double) -> String {
+        let s = Int(seconds)
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// 歌词列表里的一行
+struct LyricRowView: View {
+    @Environment(PlayerMonitor.self) private var monitor
+    @Environment(LyricsSettings.self) private var settings
+
+    let line: LyricLine
+    let isCurrent: Bool
+    let currentColor: Color
+    let otherColor: Color
+    let accent: Color
+    let onPlay: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        let fontSize: Double = isCurrent ? 21 : 15
+
+        VStack(spacing: 6) {
+            FuriganaText(text: line.text.isEmpty ? "♪" : line.text,
+                         fontSize: fontSize,
+                         weight: isCurrent ? .bold : .regular,
+                         color: isCurrent ? currentColor : otherColor.opacity(0.85),
+                         style: settings.showFurigana ? settings.rubyStyle : nil)
+            if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
+                Text(translation)
+                    .font(.system(size: fontSize * 0.62))
+                    .foregroundStyle(otherColor)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 36)   // 两边给 ▶ 按钮留位置
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(otherColor.opacity(hovering ? 0.1 : 0))
+        }
+        // 鼠标移上去：左边出现这句的时间，右边出现 ▶
+        .overlay(alignment: .leading) {
+            if hovering {
+                Text(Self.timeText(line.time))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(otherColor)
+                    .padding(.leading, 6)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if hovering {
+                Button(action: onPlay) {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(accent)
+                }
+                .buttonStyle(.plain)
+                .help(tr("从这句开始播放", "Play from this line"))
+                .padding(.trailing, 4)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.25), value: isCurrent)
+    }
+
+    private static func timeText(_ seconds: Double) -> String {
         let s = Int(seconds)
         return String(format: "%d:%02d", s / 60, s % 60)
     }

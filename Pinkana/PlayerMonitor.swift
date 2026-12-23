@@ -195,6 +195,11 @@ final class PlayerMonitor {
         return nil
     }
 
+    /// 自己输入歌名、歌手去网上搜歌词
+    func searchLyrics(title: String, artist: String) async -> [LyricsCandidate] {
+        await lyricsProvider.search(title: title, artist: artist)
+    }
+
     /// 删掉手动歌词，重新自动找
     func removeManualLyrics(for song: NowPlaying) {
         lyricsProvider.deleteManual(for: song)

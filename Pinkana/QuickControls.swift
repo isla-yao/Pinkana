@@ -34,6 +34,14 @@ struct LyricsToolbar: ToolbarContent {
             .help(tr("显示 / 隐藏桌面歌词", "Show / hide desktop lyrics"))
 
             Button {
+                openWindow(id: "search")
+                NSApp.activate()
+            } label: {
+                Label(tr("搜索歌词", "Search Lyrics"), systemImage: "magnifyingglass")
+            }
+            .help(tr("自己改歌名、歌手，从网上找歌词", "Edit the title and artist, then search online"))
+
+            Button {
                 openWindow(id: "editor")
                 NSApp.activate()
             } label: {
@@ -71,6 +79,10 @@ struct MenuBarContent: View {
 
         Button(tr("显示主窗口", "Show Main Window")) {
             AppActions.showMainWindow()
+        }
+        Button(tr("搜索歌词…", "Search Lyrics…")) {
+            openWindow(id: "search")
+            NSApp.activate()
         }
         Button(tr("编辑歌词…", "Edit Lyrics…")) {
             openWindow(id: "editor")

@@ -50,6 +50,16 @@ struct PinkanaApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
+        // 搜索歌词窗口：自己改歌名、歌手再搜
+        Window(tr("搜索歌词", "Search Lyrics"), id: "search") {
+            LyricsSearchView()
+                .environment(monitor)
+                .environment(settings)
+        }
+        .defaultSize(width: 560, height: 480)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
         // 菜单 Pinkana → 设置…（⌘,）
         Settings {
             SettingsView()

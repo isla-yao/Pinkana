@@ -76,7 +76,7 @@ final class LyricsProvider {
         }
 
         // 4. LrcApi（背后主要是酷狗，中文歌更全）
-        if let text = await fetchFromLrcApi(song) {
+        if let text = await fetchFromLrcApi(title: song.title, artist: song.artist) {
             let lines = LRCParser.parse(text)
             if !lines.isEmpty {
                 try? text.write(to: cacheURL, atomically: true, encoding: .utf8)
@@ -130,6 +130,8 @@ final class LyricsProvider {
     // MARK: - LRCLIB 在线搜索（https://lrclib.net）
 
     private struct LRCLIBTrack: Decodable {
+        let trackName: String?
+        let artistName: String?
         let syncedLyrics: String?
         let duration: Double?
     }
@@ -203,11 +205,11 @@ final class LyricsProvider {
 
     // MARK: - LrcApi 在线搜索（https://github.com/HisAtri/LrcApi）
 
-    private func fetchFromLrcApi(_ song: NowPlaying) async -> String? {
+    private func fetchFromLrcApi(title: String, artist: String) async -> String? {
         var components = URLComponents(string: "https://api.lrc.cx/lyrics")!
         components.queryItems = [
-            URLQueryItem(name: "title", value: song.title),
-            URLQueryItem(name: "artist", value: song.artist)
+            URLQueryItem(name: "title", value: title),
+            URLQueryItem(name: "artist", value: artist)
         ]
         var request = URLRequest(url: components.url!)
         request.setValue("Pinkana/0.1 (https://github.com/isla-yao/Pinkana)",
@@ -219,4 +221,47 @@ final class LyricsProvider {
         else { return nil }
         return text
     }
+
+    // MARK: - 手动搜索（自己改歌名、歌手再搜）
+
+    /// 用自己输入的歌名、歌手去两个歌词库搜，列出所有带时间的结果
+    func search(title: String, artist: String) async -> [LyricsCandidate] {
+        let title = title.trimmingCharacters(in: .whitespaces)
+        let artist = artist.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return [] }
+
+        var results: [LyricsCandidate] = []
+
+        // LRCLIB：有歌手就按歌名 + 歌手搜，没有就只按歌名搜
+        var components = URLComponents(string: "https://lrclib.net/api/search")!
+        components.queryItems = artist.isEmpty
+            ? [URLQueryItem(name: "q", value: title)]
+            : [URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: artist)]
+        if let tracks: [LRCLIBTrack] = await request(components.url!) {
+            for track in tracks {
+                guard let synced = track.syncedLyrics, !LRCParser.parse(synced).isEmpty else { continue }
+                results.append(LyricsCandidate(title: track.trackName ?? title,
+                                               artist: track.artistName ?? artist,
+                                               duration: track.duration,
+                                               source: .online,
+                                               text: synced))
+            }
+        }
+
+        // LrcApi（酷狗）：只会给一个结果
+        if let text = await fetchFromLrcApi(title: title, artist: artist), !LRCParser.parse(text).isEmpty {
+            results.append(LyricsCandidate(title: title, artist: artist, duration: nil, source: .lrcApi, text: text))
+        }
+        return results
+    }
+}
+
+/// 手动搜索的一个结果
+struct LyricsCandidate: Identifiable {
+    let id = UUID()
+    let title: String
+    let artist: String
+    let duration: Double?
+    let source: LyricsSource
+    let text: String
 }
