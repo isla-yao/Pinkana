@@ -12,11 +12,18 @@
   <a href="README.md">English</a> · <b>简体中文</b>
 </p>
 
-<!-- 截图：把截图存成 docs/screenshot.png，再删掉下一行前后的注释符号 -->
-<!-- <p align="center"><img src="docs/screenshot.png" width="720" alt="Pinkana 截图"></p> -->
-
 **Pinkana = Pinyin + Kana。**
 日文歌词里的**每一个汉字**都会标上平假名，中文歌词标上拼音。学过五十音、但不认识所有日文汉字读音的人，也能跟着唱。
+
+## 截图
+
+<p align="center">
+  <img src="docs/main-window.png" width="420" alt="主窗口">
+  <img src="docs/editor.png" width="420" alt="编辑歌词">
+</p>
+<p align="center">
+  <img src="docs/settings.png" width="420" alt="设置">
+</p>
 
 ### 功能
 

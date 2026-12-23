@@ -12,11 +12,18 @@
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<!-- Screenshot: put a screenshot at docs/screenshot.png, then remove the comment marks around the next line -->
-<!-- <p align="center"><img src="docs/screenshot.png" width="720" alt="Pinkana screenshot"></p> -->
-
 **Pinkana = Pinyin + Kana.**
 Every kanji in Japanese lyrics gets hiragana furigana, and Chinese lyrics get pinyin — so you can sing along even if you can't read every character.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/main-window.png" width="420" alt="Main window">
+  <img src="docs/editor.png" width="420" alt="Lyrics editor">
+</p>
+<p align="center">
+  <img src="docs/settings.png" width="420" alt="Settings">
+</p>
 
 ### Features
 
