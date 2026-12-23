@@ -231,6 +231,11 @@ final class LyricsSettings {
         didSet { UserDefaults.standard.set(aiAlign, forKey: "aiAlign") }
     }
 
+    /// AI 用哪个引擎跑：Python（PinkanaLab）还是 Pinkana 自己（原生，测试中）
+    var aiEngine: AIEngine {
+        didSet { UserDefaults.standard.set(aiEngine.rawValue, forKey: "aiEngine") }
+    }
+
     /// 卡拉 OK：唱到哪个字，哪个字变色（需要 AI 校准）
     var karaoke: Bool {
         didSet { UserDefaults.standard.set(karaoke, forKey: "karaoke") }
@@ -296,6 +301,7 @@ final class LyricsSettings {
         leadTime         = d.object(forKey: "leadTime") as? Double ?? 0.5
         aiAlign          = d.object(forKey: "aiAlign") as? Bool ?? false
         karaoke          = d.object(forKey: "karaoke") as? Bool ?? true
+        aiEngine         = AIEngine(rawValue: d.string(forKey: "aiEngine") ?? "") ?? .python
         windowTheme      = WindowTheme(rawValue: d.string(forKey: "windowTheme") ?? "") ?? .system
         customFill       = CustomFill(rawValue: d.string(forKey: "customFill") ?? "") ?? .color
         customOpacity    = d.object(forKey: "customOpacity") as? Double ?? 1
@@ -329,5 +335,19 @@ final class LyricsSettings {
             return nil
         }
         return Color(.sRGB, red: c[0], green: c[1], blue: c[2], opacity: c[3])
+    }
+}
+
+/// AI 引擎
+enum AIEngine: String, CaseIterable, Identifiable {
+    case python, native
+    var id: String { rawValue }
+
+    @MainActor
+    var title: String {
+        switch self {
+        case .python: tr("Python（PinkanaLab）", "Python (PinkanaLab)")
+        case .native: tr("原生（测试中）", "Native (beta)")
+        }
     }
 }

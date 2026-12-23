@@ -238,7 +238,8 @@ final class PlayerMonitor {
 
         let trackID = song.trackID
         alignTask = Task {
-            guard let aligned = await aligner.align(song: song, lines: lyrics.lines) else { return }
+            guard let aligned = await aligner.align(song: song, lines: lyrics.lines,
+                                                    native: settings.aiEngine == .native) else { return }
             // 算的过程中换了歌、换了歌词，就不用了
             guard !Task.isCancelled,
                   self.currentTrackID == trackID,
@@ -253,6 +254,7 @@ final class PlayerMonitor {
     private func observeAISetting() {
         withObservationTracking {
             _ = settings.aiAlign
+            _ = settings.aiEngine
         } onChange: {
             Task { @MainActor in
                 self.runAIAlignIfNeeded()

@@ -118,6 +118,19 @@ struct SettingsView: View {
                 Toggle(tr("AI 校准歌词时间", "AI lyric timing"), isOn: $settings.aiAlign)
                 Toggle(tr("卡拉 OK 逐字高亮", "Karaoke word highlight"), isOn: $settings.karaoke)
                     .disabled(!settings.aiAlign)
+                Picker(tr("AI 引擎", "AI engine"), selection: $settings.aiEngine) {
+                    ForEach(AIEngine.allCases) { Text($0.title).tag($0) }
+                }
+                .disabled(!settings.aiAlign)
+                if settings.aiEngine == .native {
+                    Text(NativeAligner.isModelInstalled
+                         ? tr("原生引擎：Pinkana 自己运行 AI 模型。目前人声分离还要用 Python 先做一次。",
+                              "Native engine: Pinkana runs the AI model itself. Vocal separation still needs one Python run for now.")
+                         : tr("没找到 Core ML 模型，先在 PinkanaLab 里运行 export_coreml.py",
+                              "Core ML model not found. Run export_coreml.py in PinkanaLab first"))
+                        .font(.caption)
+                        .foregroundStyle(NativeAligner.isModelInstalled ? Color.secondary : Color.orange)
+                }
                 if AIAligner.isInstalled {
                     Text(tr("AI 会在你的电脑上听歌，找出每句、每个字实际唱出来的时间。每首歌第一次播放时在后台分析 1～2 分钟，结果会保存下来。",
                             "AI listens to the song on your Mac to find when each line and word is sung. The first play of each song takes 1–2 minutes in the background; results are saved."))

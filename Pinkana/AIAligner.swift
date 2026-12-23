@@ -46,10 +46,18 @@ final class AIAligner {
         return folder
     }()
 
+    /// 原生版的结果存在这里
+    private let nativeCacheFolder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("Pinkana/AlignedNative", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
+
     // MARK: - 校准
 
     /// 返回校准过的歌词（每句的时间换成 AI 听到的，并带上每个词的时间）；做不了就返回 nil
-    func align(song: NowPlaying, lines: [LyricLine]) async -> [LyricLine]? {
+    func align(song: NowPlaying, lines: [LyricLine], native: Bool = false) async -> [LyricLine]? {
         let allText = lines.map(\.text).joined()
         let lang: String
         if Furigana.isJapanese(allText) {
@@ -60,13 +68,37 @@ final class AIAligner {
             return nil   // 目前只支持日文和中文
         }
 
-        let cacheURL = cacheFolder.appendingPathComponent(cacheKey(song: song, lines: lines) + ".json")
+        // 原生版和 Python 版的结果分开存，方便对比
+        let folder = native ? nativeCacheFolder : cacheFolder
+        let cacheURL = folder.appendingPathComponent(cacheKey(song: song, lines: lines) + ".json")
 
         // 1. 算过就直接用
         if let data = try? Data(contentsOf: cacheURL), let output = try? JSONDecoder().decode(AlignOutput.self, from: data) {
             status = .done
             fixCount = Self.changedCount(output)
             return apply(output, to: lines)
+        }
+
+        // 原生版：Pinkana 自己运行 ONNX 模型
+        if native {
+            guard NativeAligner.isModelInstalled else {
+                status = .failed(tr("没找到 Core ML 模型（PinkanaLab/coreml）", "Core ML model not found (PinkanaLab/coreml)"))
+                return nil
+            }
+            status = .running
+            progress = tr("准备中…", "Starting…")
+            do {
+                let output = try await NativeAligner.run(song: song, lines: lines, lang: lang) { [weak self] text in
+                    Task { @MainActor in self?.progress = text }
+                }
+                if let data = try? JSONEncoder().encode(output) { try? data.write(to: cacheURL) }
+                status = .done
+                fixCount = Self.changedCount(output)
+                return apply(output, to: lines)
+            } catch {
+                status = .failed(tr("原生 AI 失败：\(error.localizedDescription)", "Native AI failed: \(error.localizedDescription)"))
+                return nil
+            }
         }
 
         guard Self.isInstalled else {
@@ -258,19 +290,20 @@ private struct AlignInput: Encodable {
     let lines: [Line]
 }
 
-private struct AlignOutput: Decodable {
-    struct Word: Decodable {
+/// AI 对齐的结果（Python 版和原生版格式一样，也是缓存文件的格式）
+nonisolated struct AlignOutput: Codable, Sendable {
+    struct Word: Codable, Sendable {
         let text: String
         let start: Double
         let end: Double
     }
-    struct Fix: Decodable {
+    struct Fix: Codable, Sendable {
         let text: String
         let reading: String
         /// true = AI 听出来和原来不一样；false = AI 确认原来的读音没错
         let changed: Bool?
     }
-    struct Line: Decodable {
+    struct Line: Codable, Sendable {
         let index: Int
         let words: [Word]
         let fixes: [Fix]?
