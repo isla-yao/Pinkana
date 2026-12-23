@@ -7,6 +7,7 @@ struct LyricLine: Identifiable, Equatable {
     let text: String            // 原文
     var translation: String? = nil   // 翻译（双语歌词才有）
     var words: [TimedWord]? = nil    // AI 算出的每个词的时间（逐字高亮用）
+    var readingFixes: [ReadingFix] = []   // AI 听出来、和词典不一样的读音
 
     /// 到 time 这一刻，这句已经唱到第几个字（可以是小数：3.4 = 第 4 个字唱了 40%）
     /// 没有逐字时间就是 nil。每个字在自己唱的那段时间里，从左到右慢慢变色
@@ -54,6 +55,13 @@ struct LyricLine: Identifiable, Equatable {
         guard let last = words?.last else { return nil }
         return max(last.end, last.start + 0.8) + 0.2
     }
+}
+
+/// AI 听音校对出来的读音：原文第 from 到 upTo 个字，实际唱的是 reading
+struct ReadingFix: Equatable, Codable {
+    let from: Int
+    let upTo: Int
+    let reading: String
 }
 
 /// 一个词：在原文里从第几个字到第几个字，什么时候开始、结束

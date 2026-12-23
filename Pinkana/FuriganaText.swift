@@ -12,11 +12,13 @@ struct FuriganaText: View {
     /// 卡拉 OK：已经唱到第几个字（可以是小数，例如 3.4 = 第 4 个字唱了 40%）；nil = 不高亮
     var sung: Double? = nil
     var sungColor: Color = .pink
+    /// AI 听音校对出来的读音（位置按这一行的字数算）
+    var fixes: [ReadingFix] = []
 
     private var font: Font { .system(size: fontSize, weight: weight, design: design) }
 
     var body: some View {
-        let segments = Furigana.annotate(text)
+        let segments = Self.applying(fixes, to: Furigana.annotate(text))
         let useAbove = style == .above || (style == .inline && Furigana.isChinese(text))
 
         Group {
@@ -30,6 +32,34 @@ struct FuriganaText: View {
         }
         // 卡拉 OK：文字先画成白色，再由 KaraokeRenderer 染成"原色 / 唱过的颜色"
         .modifier(KaraokeModifier(sung: sung, base: color, highlight: sungColor))
+    }
+
+    /// 把 AI 听出来的读音换进去：位置刚好对上一段汉字就直接换；
+    /// 对上一段里的一部分（例如一个字），就把那一段拆开再换
+    static func applying(_ fixes: [ReadingFix], to segments: [RubySegment]) -> [RubySegment] {
+        guard !fixes.isEmpty else { return segments }
+        var result: [RubySegment] = []
+        var position = 0
+        for segment in segments {
+            let length = segment.base.count
+            let range = position..<(position + length)
+            defer { position += length }
+            guard let fix = fixes.first(where: { $0.from >= range.lowerBound && $0.upTo <= range.upperBound }) else {
+                result.append(segment)
+                continue
+            }
+            if fix.from == range.lowerBound && fix.upTo == range.upperBound {
+                result.append(RubySegment(base: segment.base, reading: fix.reading))
+            } else {
+                // 拆成：前面没改的 + 改的那几个字 + 后面没改的（拆开的部分不标读音，免得标错）
+                let chars = Array(segment.base)
+                let a = fix.from - position, b = fix.upTo - position
+                if a > 0 { result.append(RubySegment(base: String(chars[..<a]), reading: nil)) }
+                result.append(RubySegment(base: String(chars[a..<b]), reading: fix.reading))
+                if b < chars.count { result.append(RubySegment(base: String(chars[b...]), reading: nil)) }
+            }
+        }
+        return result
     }
 
     /// 卡拉 OK 模式下文字用白色（再由渲染器染色）；平时直接用原色

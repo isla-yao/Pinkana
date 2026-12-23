@@ -312,7 +312,10 @@ struct ContentView: View {
             Label(tr("AI 校准中：\(monitor.aligner.progress)", "AI timing: \(monitor.aligner.progress)"),
                   systemImage: "waveform")
         case .done:
-            Label(tr("AI 已校准", "AI timed"), systemImage: "waveform.badge.checkmark")
+            Label(monitor.aligner.fixCount > 0
+                  ? tr("AI 已校准，改了 \(monitor.aligner.fixCount) 处读音", "AI timed, \(monitor.aligner.fixCount) readings fixed")
+                  : tr("AI 已校准", "AI timed"),
+                  systemImage: "waveform.badge.checkmark")
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
@@ -424,7 +427,8 @@ struct LyricRowView: View {
                          color: isCurrent ? currentColor : otherColor.opacity(0.85),
                          style: settings.showFurigana ? settings.rubyStyle : nil,
                          sung: sung,
-                         sungColor: accent)
+                         sungColor: accent,
+                         fixes: line.readingFixes)
             if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
                 Text(translation)
                     .font(.system(size: fontSize * 0.62))

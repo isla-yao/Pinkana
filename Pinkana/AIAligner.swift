@@ -17,6 +17,8 @@ final class AIAligner {
     private(set) var status: Status = .idle
     /// AI 正在做什么，例如"正在分离人声…""进度 12/28"
     private(set) var progress = ""
+    /// 这首歌 AI 改了几处读音
+    private(set) var fixCount = 0
 
     private var process: Process?
     /// AI 程序输出的所有文字（出错时存成 last_error.log）
@@ -63,6 +65,7 @@ final class AIAligner {
         // 1. 算过就直接用
         if let data = try? Data(contentsOf: cacheURL), let output = try? JSONDecoder().decode(AlignOutput.self, from: data) {
             status = .done
+            fixCount = Self.changedCount(output)
             return apply(output, to: lines)
         }
 
@@ -107,7 +110,13 @@ final class AIAligner {
 
         try? data.write(to: cacheURL)
         status = .done
+        fixCount = Self.changedCount(output)
         return apply(output, to: lines)
+    }
+
+    /// 真正改掉的读音有几处（"保持原样"的不算）
+    private static func changedCount(_ output: AlignOutput) -> Int {
+        output.lines.reduce(0) { $0 + ($1.fixes ?? []).filter { $0.changed ?? true }.count }
     }
 
     /// 换歌时停掉正在跑的分析
@@ -122,6 +131,7 @@ final class AIAligner {
         cancel()
         status = .idle
         progress = ""
+        fixCount = 0
     }
 
     // MARK: - 运行 Python
@@ -186,7 +196,21 @@ final class AIAligner {
                 words.append(TimedWord(from: found, upTo: found + target.count, start: word.start, end: word.end))
                 cursor = found + target.count
             }
-            guard let first = words.first else { continue }
+            // AI 听出来的读音：在原文里找到位置
+            var fixes: [ReadingFix] = []
+            var fixCursor = 0
+            for fix in item.fixes ?? [] {
+                let target = Array(fix.text)
+                guard let found = Self.find(target, in: chars, from: fixCursor) else { continue }
+                fixes.append(ReadingFix(from: found, upTo: found + target.count, reading: fix.reading))
+                fixCursor = found + target.count
+            }
+            line.readingFixes = fixes
+
+            guard let first = words.first else {
+                result[item.index] = line
+                continue
+            }
 
             // AI 听到的开始时间和原来的差得不多，才换掉（防止 AI 偶尔出错）
             if abs(first.start - line.time) < 3 {
@@ -216,7 +240,8 @@ final class AIAligner {
 
     /// 同一首歌文件 + 同一份歌词 → 同一个名字
     private func cacheKey(song: NowPlaying, lines: [LyricLine]) -> String {
-        let raw = song.fileURL.path + "\n" + lines.map { "\($0.time)\t\($0.text)" }.joined(separator: "\n")
+        // v2：加了读音校对，以前的结果要重新算
+        let raw = "v2\n" + song.fileURL.path + "\n" + lines.map { "\($0.time)\t\($0.text)" }.joined(separator: "\n")
         return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
@@ -239,9 +264,16 @@ private struct AlignOutput: Decodable {
         let start: Double
         let end: Double
     }
+    struct Fix: Decodable {
+        let text: String
+        let reading: String
+        /// true = AI 听出来和原来不一样；false = AI 确认原来的读音没错
+        let changed: Bool?
+    }
     struct Line: Decodable {
         let index: Int
         let words: [Word]
+        let fixes: [Fix]?
     }
     let lines: [Line]
 }

@@ -216,7 +216,13 @@ struct DesktopLyricsView: View {
                              design: settings.fontDesign.design,
                              // 拆成两行时，第二行要减掉第一行的字数
                              sung: sung.map { min(max($0 - Double(starts[i]), 0), Double(rows[i].count)) },
-                             sungColor: settings.karaokeColor)
+                             sungColor: settings.karaokeColor,
+                             // 拆成两行时，读音的位置也要减掉前面那一行的字数
+                             fixes: line.readingFixes.compactMap { fix in
+                                 let from = fix.from - starts[i], upTo = fix.upTo - starts[i]
+                                 guard from >= 0, upTo <= rows[i].count else { return nil }
+                                 return ReadingFix(from: from, upTo: upTo, reading: fix.reading)
+                             })
             }
             if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
                 Text(translation)
