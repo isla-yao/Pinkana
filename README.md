@@ -17,15 +17,19 @@ Every kanji in Japanese lyrics gets hiragana furigana, and Chinese lyrics get pi
 
 ## Screenshots
 
-<p align="center">
-  <img src="docs/main-window.png" width="420" alt="Main window">
-  <img src="docs/editor.png" width="420" alt="Lyrics editor">
-</p>
-<p align="center">
-  <img src="docs/settings.png" width="420" alt="Settings">
-</p>
+### Main window
 
-### Features
+<p align="center"><img src="docs/main-window.png" width="560" alt="Main window"></p>
+
+Every kanji in the current line gets hiragana, with the previous and next lines shown smaller. A translation appears under each line. The background can be a solid color, a picture or a snapshot of your wallpaper.
+
+### Settings
+
+<p align="center"><img src="docs/settings.png" width="560" alt="Settings"></p>
+
+Switch between Chinese and English, pick a color theme, choose the furigana style and the translation language.
+
+## Features
 
 - **Reading aids**
   - Hiragana furigana for Japanese kanji, shown above the text or in brackets
@@ -40,7 +44,7 @@ Every kanji in Japanese lyrics gets hiragana furigana, and Chinese lyrics get pi
 - **Playback control**: drag the progress bar, click a line to jump to it, play / pause
 - **Look**: color themes (Default / Sakura / Night / Mint / Custom with a picture or wallpaper snapshot), Chinese / English UI, menu bar icon
 
-### Supported players
+## Supported players
 
 | Player | Notes |
 |---|---|
@@ -50,24 +54,24 @@ Every kanji in Japanese lyrics gets hiragana furigana, and Chinese lyrics get pi
 
 Only songs stored on your Mac are supported. Streaming songs won't show lyrics.
 
-### Requirements
+## Requirements
 
 macOS 15 or later.
 
-### Download
+## Download
 
 1. Download the latest `Pinkana.zip` from [Releases](../../releases), unzip it and move **Pinkana.app** to Applications.
 2. The app is not notarized by Apple. If macOS blocks it on first launch:
    **System Settings → Privacy & Security → Open Anyway**.
 3. When asked for **Automation** permission, click **Allow** so Pinkana can read the playback position.
 
-### Build from source
+## Build from source
 
 1. Open `Pinkana.xcodeproj` in Xcode
 2. Under **Signing & Capabilities → Team**, choose your own Apple ID (a free Personal Team works)
 3. Press ⌘R
 
-### Disclaimer
+## Disclaimer
 
 - This project is **for personal study only**.
 - It does not include or distribute any lyrics or music. Lyrics are fetched from public sources on the user's own Mac at runtime, and remain the property of their rights holders.
