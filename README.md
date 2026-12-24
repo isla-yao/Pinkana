@@ -5,15 +5,20 @@
 <h1 align="center">Pinkana</h1>
 
 <p align="center">
-  A Mac lyrics app for singing along — furigana for Japanese, pinyin for Chinese
+  A Mac lyrics app for singing along — furigana for Japanese, pinyin for Chinese, AI karaoke timing
 </p>
 
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-**Pinkana = Pinyin + Kana.**
-Every kanji in Japanese lyrics gets hiragana furigana, and Chinese lyrics get pinyin — so you can sing along even if you can't read every character.
+<p align="center">
+  <a href="../../releases">Download</a> · macOS 15+ · Free, for personal study
+</p>
+
+---
+
+**Pinkana = Pinyin + Kana.** Every kanji in Japanese lyrics gets hiragana, and Chinese lyrics get pinyin, so you can sing along even if you can't read every character. An on-device AI listens to the song, times every word for karaoke-style highlighting, and checks how the singer actually pronounces tricky words.
 
 ## Screenshots
 
@@ -21,28 +26,41 @@ Every kanji in Japanese lyrics gets hiragana furigana, and Chinese lyrics get pi
 
 <p align="center"><img src="docs/main-window.png" width="560" alt="Main window"></p>
 
-Every kanji in the current line gets hiragana, with the previous and next lines shown smaller. A translation appears under each line. The background can be a solid color, a picture or a snapshot of your wallpaper.
+The current line is large, with furigana or pinyin on every character and a translation underneath. With AI timing on, each word fills with colour as it is sung.
 
 ### Settings
 
 <p align="center"><img src="docs/settings.png" width="560" alt="Settings"></p>
 
-Switch between Chinese and English, pick a color theme, choose the furigana style and the translation language.
+Chinese or English interface, colour themes, furigana style, translation language and the AI options.
 
 ## Features
 
-- **Reading aids**
-  - Hiragana furigana for Japanese kanji, shown above the text or in brackets
-  - Pinyin above Chinese characters
-- **Lyrics**
-  - Finds synced lyrics online automatically ([LRCLIB](https://lrclib.net), [LrcApi](https://github.com/HisAtri/LrcApi))
-  - Reads an `.lrc` file with the same name next to the song
-  - **Drop an LRC file onto the main window** to use it for the current song
-  - **Lyrics editor**: fix text and times, paste whole lyrics, press ⌘↩ during playback to stamp a line, shift all lines earlier or later
-- **Translation**: built-in macOS translation, with a choice of target language (bilingual LRC files use their own translation first)
-- **Desktop lyrics**: one line, long lines split into two; drag to move, change size and color
-- **Playback control**: drag the progress bar, click a line to jump to it, play / pause
-- **Look**: color themes (Default / Sakura / Night / Mint / Custom with a picture or wallpaper snapshot), Chinese / English UI, menu bar icon
+### Reading aids
+- Hiragana furigana for Japanese kanji, shown above the text or in brackets
+- Pinyin above Chinese characters, with a built-in table for common polyphones (长, 还, 觉, 重 …)
+
+### AI (runs entirely on your Mac)
+- **AI lyric timing**: listens to the song and corrects when each line starts, often more accurately than lyrics found online
+- **Karaoke highlight**: each word fills from left to right as it is sung, furigana and pinyin included, in the main window and on the desktop
+- **AI reading check**: catches readings a dictionary can't know, such as 明日 sung as あす, and keeps common readings when unsure
+- Uses Apple's Core ML on the original track. No Python, no vocal separation, nothing uploaded
+
+### Lyrics
+- Finds synced lyrics online automatically ([LRCLIB](https://lrclib.net), [LrcApi](https://github.com/HisAtri/LrcApi))
+- **Search lyrics** with your own title and artist when the automatic match is wrong
+- Reads an `.lrc` file with the same name next to the song, or drop an LRC file onto the main window
+- **Lyrics editor**: fix text and times, paste whole lyrics, press ⌘↩ to stamp a line, shift all lines earlier or later
+
+### Playback
+- Scroll through the lyrics freely; hover a line and click ▶ to play from it
+- Drag the progress bar, play / pause from Pinkana
+- Desktop lyrics: one line, long lines split in two; drag to move, change size and colours
+
+### Look
+- Colour themes (Default / Sakura / Night / Mint / Custom with a picture or wallpaper snapshot)
+- Translation with built-in macOS translation
+- Chinese / English interface, menu bar icon
 
 ## Supported players
 
@@ -52,18 +70,25 @@ Switch between Chinese and English, pick a color theme, choose the furigana styl
 | Music | Songs you imported yourself (Apple Music streaming is not supported) |
 | QuickTime Player | Local audio files |
 
-Only songs stored on your Mac are supported. Streaming songs won't show lyrics.
+Only songs stored on your Mac are supported.
 
-## Requirements
+## Install
 
-macOS 15 or later.
-
-## Download
-
-1. Download the latest `Pinkana.zip` from [Releases](../../releases), unzip it and move **Pinkana.app** to Applications.
+1. Download the latest `Pinkana.dmg` from [Releases](../../releases), open it and drag **Pinkana** onto **Applications**.
 2. The app is not notarized by Apple. If macOS blocks it on first launch:
    **System Settings → Privacy & Security → Open Anyway**.
 3. When asked for **Automation** permission, click **Allow** so Pinkana can read the playback position.
+
+### Turning on AI
+
+1. **Settings → AI** → turn on **AI lyric timing**
+2. Click **Download AI model** (about 1.2 GB, only once)
+3. Play a song. The first time, analysis takes a minute or two in the background; the result is saved, so next time it is instant.
+
+## Requirements
+
+- macOS 15 or later
+- Apple Silicon recommended for the AI features
 
 ## Build from source
 
@@ -71,8 +96,19 @@ macOS 15 or later.
 2. Under **Signing & Capabilities → Team**, choose your own Apple ID (a free Personal Team works)
 3. Press ⌘R
 
+## Privacy
+
+- Lyrics are fetched from public sources on your Mac at runtime
+- AI analysis runs locally with Core ML; songs and lyrics never leave your computer
+- No accounts, no analytics
+
+## Credits and licences
+
+- AI alignment model: based on [MMS forced aligner](https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner) (Meta MMS), licensed **CC-BY-NC-4.0 — non-commercial use only**
+- Synced lyrics: [LRCLIB](https://lrclib.net) and [LrcApi](https://github.com/HisAtri/LrcApi)
+
 ## Disclaimer
 
-- This project is **for personal study only**.
-- It does not include or distribute any lyrics or music. Lyrics are fetched from public sources on the user's own Mac at runtime, and remain the property of their rights holders.
-- Translations are machine-generated by macOS and may be inaccurate.
+- This project is **for personal study only** and is not for commercial use.
+- It does not include or distribute any lyrics or music. Lyrics remain the property of their rights holders.
+- Translations are machine-generated by macOS and may be inaccurate. AI timing and readings are best guesses and may be wrong.
