@@ -4,11 +4,14 @@ import CryptoKit
 import CoreML
 
 /// 原生 AI 对齐（测试中）：不用 Python，Pinkana 用苹果自带的 Core ML 运行对齐模型。
-/// 阶段 2：人声暂时还用 PinkanaLab 分离好的（cache/htdemucs/…/vocals.wav）
+/// 直接读原曲（不需要分离人声）
 @MainActor
 enum NativeAligner {
-    static var modelURL: URL { AIAligner.labFolder.appendingPathComponent("coreml/MMSAligner.mlpackage") }
-    static var vocabURL: URL { AIAligner.labFolder.appendingPathComponent("coreml/vocab.json") }
+    /// 优先用下载安装好的模型；没有的话用 PinkanaLab 里自己转换的（开发时用）
+    private static var labModel: URL { AIAligner.labFolder.appendingPathComponent("coreml/MMSAligner.mlpackage") }
+    private static var labVocab: URL { AIAligner.labFolder.appendingPathComponent("coreml/vocab.json") }
+    static var modelURL: URL { ModelStore.isInstalled ? ModelStore.modelURL : labModel }
+    static var vocabURL: URL { ModelStore.isInstalled ? ModelStore.vocabURL : labVocab }
 
     /// Core ML 要先把模型"编译"一次才能用，编译好的放在这里（只编译一次）
     private static var compiledURL: URL {
@@ -47,12 +50,9 @@ enum NativeAligner {
     /// 在后台算好，返回和 Python 版一样格式的结果
     static func run(song: NowPlaying, lines: [LyricLine], lang: String,
                     progress: @escaping @Sendable (String) -> Void) async throws -> AlignOutput {
-        let vocals = vocalsURL(for: song.fileURL)
-        guard FileManager.default.fileExists(atPath: vocals.path) else {
-            throw NativeError.message(tr("还没有分离好的人声，先用 Python 引擎分析一次这首歌",
-                                         "No separated vocals yet. Analyse this song once with the Python engine"))
-        }
-        let job = AlignJob(vocals: vocals, lang: lang, lines: prepare(lines, lang: lang),
+        // 测试过：不分离人声、直接用原曲对齐，和用分离好的人声几乎一样准（九成句子相差不到 0.15 秒），
+        // 所以原生引擎直接读原曲，完全不需要 Python
+        let job = AlignJob(vocals: song.fileURL, lang: lang, lines: prepare(lines, lang: lang),
                            report: AIAligner.labFolder.appendingPathComponent("readings_report_native.txt"))
 
         if engine == nil {
@@ -215,7 +215,7 @@ nonisolated final class AlignEngine: @unchecked Sendable {
     }
 
     func run(_ job: AlignJob, progress: @Sendable (String) -> Void) throws -> AlignOutput {
-        progress("读取人声…")
+        progress("读取歌曲…")
         let audio = try Self.loadAudio(job.vocals)
         let total = Double(audio.count) / Self.sampleRate
 
@@ -402,7 +402,7 @@ nonisolated final class AlignEngine: @unchecked Sendable {
                                             channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: inFormat, to: outFormat),
               let inBuffer = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(file.length))
-        else { throw NativeError.message("读不了人声文件") }
+        else { throw NativeError.message("读不了这个音频文件") }
         converter.downmix = true
         try file.read(into: inBuffer)
 

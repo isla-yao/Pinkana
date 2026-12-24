@@ -123,13 +123,7 @@ struct SettingsView: View {
                 }
                 .disabled(!settings.aiAlign)
                 if settings.aiEngine == .native {
-                    Text(NativeAligner.isModelInstalled
-                         ? tr("原生引擎：Pinkana 自己运行 AI 模型。目前人声分离还要用 Python 先做一次。",
-                              "Native engine: Pinkana runs the AI model itself. Vocal separation still needs one Python run for now.")
-                         : tr("没找到 Core ML 模型，先在 PinkanaLab 里运行 export_coreml.py",
-                              "Core ML model not found. Run export_coreml.py in PinkanaLab first"))
-                        .font(.caption)
-                        .foregroundStyle(NativeAligner.isModelInstalled ? Color.secondary : Color.orange)
+                    ModelDownloadRow()
                 }
                 if AIAligner.isInstalled {
                     Text(tr("AI 会在你的电脑上听歌，找出每句、每个字实际唱出来的时间。每首歌第一次播放时在后台分析 1～2 分钟，结果会保存下来。",
@@ -173,4 +167,52 @@ struct SettingsView: View {
 #Preview {
     SettingsView()
         .environment(LyricsSettings())
+}
+
+/// 设置里的"AI 模型"一行：没装就显示下载按钮，下载中显示进度
+struct ModelDownloadRow: View {
+    private var store = ModelStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch store.state {
+            case .installed:
+                Label(tr("AI 模型已安装", "AI model installed"), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            case .notInstalled where NativeAligner.isModelInstalled:
+                // 开发时：用的是 PinkanaLab 里自己转换的模型
+                Label(tr("正在使用 PinkanaLab 里的模型", "Using the model in PinkanaLab"), systemImage: "hammer")
+                    .foregroundStyle(.secondary)
+                downloadButton
+            case .notInstalled:
+                Text(tr("原生引擎需要先下载 AI 模型（\(ModelStore.approximateSize)），只要下载一次",
+                        "The native engine needs the AI model (\(ModelStore.approximateSize)), downloaded once"))
+                downloadButton
+            case .downloading(let fraction):
+                HStack {
+                    ProgressView(value: fraction)
+                    Text("\(Int(fraction * 100))%").monospacedDigit()
+                    Button(tr("取消", "Cancel")) { store.cancel() }
+                }
+            case .installing:
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(tr("正在安装…", "Installing…"))
+                }
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                downloadButton
+            }
+            Text(tr("Pinkana 用苹果自带的 Core ML 在你的电脑上运行 AI，直接分析原曲，歌曲不会上传。模型授权：CC-BY-NC-4.0（仅限非商业使用）。",
+                    "Pinkana runs the AI on your Mac with Apple's Core ML, on the original track. Nothing is uploaded. Model licence: CC-BY-NC-4.0 (non-commercial)."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var downloadButton: some View {
+        Button(tr("下载 AI 模型（\(ModelStore.approximateSize)）", "Download AI model (\(ModelStore.approximateSize))")) {
+            store.download()
+        }
+    }
 }

@@ -301,7 +301,9 @@ final class LyricsSettings {
         leadTime         = d.object(forKey: "leadTime") as? Double ?? 0.5
         aiAlign          = d.object(forKey: "aiAlign") as? Bool ?? false
         karaoke          = d.object(forKey: "karaoke") as? Bool ?? true
-        aiEngine         = AIEngine(rawValue: d.string(forKey: "aiEngine") ?? "") ?? .python
+        // 没选过的话：装了模型就用原生，没装但有 PinkanaLab 就用 Python
+        aiEngine         = AIEngine(rawValue: d.string(forKey: "aiEngine") ?? "")
+                           ?? (AIAligner.isInstalled && !ModelStore.isInstalled ? .python : .native)
         windowTheme      = WindowTheme(rawValue: d.string(forKey: "windowTheme") ?? "") ?? .system
         customFill       = CustomFill(rawValue: d.string(forKey: "customFill") ?? "") ?? .color
         customOpacity    = d.object(forKey: "customOpacity") as? Double ?? 1
@@ -347,7 +349,7 @@ enum AIEngine: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .python: tr("Python（PinkanaLab）", "Python (PinkanaLab)")
-        case .native: tr("原生（测试中）", "Native (beta)")
+        case .native: tr("原生（推荐）", "Native (recommended)")
         }
     }
 }
