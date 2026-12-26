@@ -1,17 +1,14 @@
 import Foundation
-import AVFoundation
-import CryptoKit
+@preconcurrency import AVFoundation
 import CoreML
 
-/// 原生 AI 对齐（测试中）：不用 Python，Pinkana 用苹果自带的 Core ML 运行对齐模型。
+/// AI 对齐：用苹果自带的 Core ML 运行对齐模型
 /// 直接读原曲（不需要分离人声）
 @MainActor
 enum NativeAligner {
-    /// 优先用下载安装好的模型；没有的话用 PinkanaLab 里自己转换的（开发时用）
-    private static var labModel: URL { AIAligner.labFolder.appendingPathComponent("coreml/MMSAligner.mlpackage") }
-    private static var labVocab: URL { AIAligner.labFolder.appendingPathComponent("coreml/vocab.json") }
-    static var modelURL: URL { ModelStore.isInstalled ? ModelStore.modelURL : labModel }
-    static var vocabURL: URL { ModelStore.isInstalled ? ModelStore.vocabURL : labVocab }
+    /// 从 GitHub 下载安装好的模型
+    static var modelURL: URL { ModelStore.modelURL }
+    static var vocabURL: URL { ModelStore.vocabURL }
 
     /// Core ML 要先把模型"编译"一次才能用，编译好的放在这里（只编译一次）
     private static var compiledURL: URL {
@@ -35,13 +32,6 @@ enum NativeAligner {
     static var isModelInstalled: Bool {
         FileManager.default.fileExists(atPath: modelURL.path)
             && FileManager.default.fileExists(atPath: vocabURL.path)
-    }
-
-    /// PinkanaLab 分离好的人声在哪里（和 pinkana_align.py 用同样的文件名规则）
-    static func vocalsURL(for audio: URL) -> URL {
-        let digest = Insecure.SHA1.hash(data: Data(audio.path.utf8))
-        let key = digest.map { String(format: "%02x", $0) }.joined().prefix(16)
-        return AIAligner.labFolder.appendingPathComponent("cache/htdemucs/\(key)/vocals.wav")
     }
 
     /// 模型只加载一次（1.2 GB，加载要几秒）
@@ -415,14 +405,19 @@ nonisolated final class AlignEngine: @unchecked Sendable {
         guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else {
             throw NativeError.message("内存不够")
         }
-        final class Fed: @unchecked Sendable { var done = false }
-        let fed = Fed()
+        // 整首歌一次交给转换器；第二次来要时告诉它"没有了"
+        final class Feed: @unchecked Sendable {
+            let buffer: AVAudioPCMBuffer
+            var done = false
+            init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+        }
+        let feed = Feed(inBuffer)
         var error: NSError?
         converter.convert(to: outBuffer, error: &error) { _, status in
-            if fed.done { status.pointee = .endOfStream; return nil }
-            fed.done = true
+            if feed.done { status.pointee = .endOfStream; return nil }
+            feed.done = true
             status.pointee = .haveData
-            return inBuffer
+            return feed.buffer
         }
         if let error { throw error }
         guard let channel = outBuffer.floatChannelData?[0] else { throw NativeError.message("转换失败") }

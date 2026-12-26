@@ -2,8 +2,7 @@ import Foundation
 import CryptoKit
 import Observation
 
-/// AI 校准（实验功能）：调用电脑上 ~/PinkanaLab 里装好的 AI 工具，
-/// 听歌找出每句、每个词实际唱出来的时间。全部在本机运行。
+/// AI 校准：用 Core ML 运行对齐模型，听歌找出每句、每个字实际唱出来的时间，并校对读音。全部在本机运行
 @MainActor
 @Observable
 final class AIAligner {
@@ -15,39 +14,18 @@ final class AIAligner {
     }
 
     private(set) var status: Status = .idle
-    /// AI 正在做什么，例如"正在分离人声…""进度 12/28"
+    /// AI 正在做什么，例如"进度 12/28"
     private(set) var progress = ""
     /// 这首歌 AI 改了几处读音
     private(set) var fixCount = 0
 
-    private var process: Process?
-    /// AI 程序输出的所有文字（出错时存成 last_error.log）
-    private var log = ""
-
-    // MARK: - PinkanaLab 在哪里
-
+    /// 开发用的文件夹：存在的话，读音比对记录会写到这里（普通用户没有这个文件夹，什么都不写）
     static var labFolder: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("PinkanaLab", isDirectory: true)
-    }
-    static var python: URL { labFolder.appendingPathComponent(".venv/bin/python") }
-    static var script: URL { labFolder.appendingPathComponent("pinkana_align.py") }
-
-    /// 电脑上有没有装好 PinkanaLab
-    static var isInstalled: Bool {
-        FileManager.default.isExecutableFile(atPath: python.path)
-            && FileManager.default.fileExists(atPath: script.path)
     }
 
     /// 算好的结果存在这里，同一首歌、同一份歌词只算一次
     private let cacheFolder: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let folder = base.appendingPathComponent("Pinkana/Aligned", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }()
-
-    /// 原生版的结果存在这里
-    private let nativeCacheFolder: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let folder = base.appendingPathComponent("Pinkana/AlignedNative", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -57,7 +35,7 @@ final class AIAligner {
     // MARK: - 校准
 
     /// 返回校准过的歌词（每句的时间换成 AI 听到的，并带上每个词的时间）；做不了就返回 nil
-    func align(song: NowPlaying, lines: [LyricLine], native: Bool = false) async -> [LyricLine]? {
+    func align(song: NowPlaying, lines: [LyricLine]) async -> [LyricLine]? {
         let allText = lines.map(\.text).joined()
         let lang: String
         if Furigana.isJapanese(allText) {
@@ -68,82 +46,34 @@ final class AIAligner {
             return nil   // 目前只支持日文和中文
         }
 
-        // 原生版和 Python 版的结果分开存，方便对比
-        let folder = native ? nativeCacheFolder : cacheFolder
-        let cacheURL = folder.appendingPathComponent(cacheKey(song: song, lines: lines) + ".json")
+        let cacheURL = cacheFolder.appendingPathComponent(cacheKey(song: song, lines: lines) + ".json")
 
-        // 1. 算过就直接用
+        // 算过就直接用
         if let data = try? Data(contentsOf: cacheURL), let output = try? JSONDecoder().decode(AlignOutput.self, from: data) {
             status = .done
             fixCount = Self.changedCount(output)
             return apply(output, to: lines)
         }
 
-        // 原生版：Pinkana 自己运行 ONNX 模型
-        if native {
-            guard NativeAligner.isModelInstalled else {
-                status = .failed(tr("没找到 Core ML 模型（PinkanaLab/coreml）", "Core ML model not found (PinkanaLab/coreml)"))
-                return nil
-            }
-            status = .running
-            progress = tr("准备中…", "Starting…")
-            do {
-                let output = try await NativeAligner.run(song: song, lines: lines, lang: lang) { [weak self] text in
-                    Task { @MainActor in self?.progress = text }
-                }
-                if let data = try? JSONEncoder().encode(output) { try? data.write(to: cacheURL) }
-                status = .done
-                fixCount = Self.changedCount(output)
-                return apply(output, to: lines)
-            } catch {
-                status = .failed(tr("原生 AI 失败：\(error.localizedDescription)", "Native AI failed: \(error.localizedDescription)"))
-                return nil
-            }
-        }
-
-        guard Self.isInstalled else {
-            status = .failed(tr("没找到 PinkanaLab", "PinkanaLab not found"))
+        guard NativeAligner.isModelInstalled else {
+            status = .failed(tr("还没有下载 AI 模型（设置 → AI）", "AI model not downloaded yet (Settings → AI)"))
             return nil
         }
-
-        // 2. 交给 PinkanaLab 里的 AI 去算
         status = .running
         progress = tr("准备中…", "Starting…")
-        // 输入、输出、日志都放在 PinkanaLab 里，出错时方便查看
-        let inputURL = Self.labFolder.appendingPathComponent("last_request.json")
-        let outputURL = Self.labFolder.appendingPathComponent("last_result.json")
-        try? FileManager.default.removeItem(at: outputURL)
-
-        let input = AlignInput(audio: song.fileURL.path, lang: lang,
-                               lines: lines.map { AlignInput.Line(time: $0.time, text: $0.text) })
-        guard let inputData = try? JSONEncoder().encode(input), (try? inputData.write(to: inputURL)) != nil else {
-            status = .failed(tr("写不了临时文件", "Couldn’t write a temporary file"))
-            return nil
-        }
-
-        log = ""
-        let exitCode = await run(arguments: [Self.script.path, inputURL.path, outputURL.path])
-        process = nil
-
-        guard exitCode == 0,
-              let data = try? Data(contentsOf: outputURL),
-              let output = try? JSONDecoder().decode(AlignOutput.self, from: data)
-        else {
-            if status == .running {
-                // 把 AI 程序的完整输出存起来，方便找原因
-                try? log.write(to: Self.labFolder.appendingPathComponent("last_error.log"), atomically: true, encoding: .utf8)
-                let reason = log.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
-                status = .failed(exitCode == 15
-                    ? tr("已取消", "Cancelled")
-                    : tr("AI 校准失败（\(exitCode)）：\(reason)", "AI timing failed (\(exitCode)): \(reason)"))
+        do {
+            // AIAligner 只在主线程用，可以安全地交给后台的进度回调
+            let output = try await NativeAligner.run(song: song, lines: lines, lang: lang) { text in
+                Task { @MainActor in self.progress = text }
             }
+            if let data = try? JSONEncoder().encode(output) { try? data.write(to: cacheURL) }
+            status = .done
+            fixCount = Self.changedCount(output)
+            return apply(output, to: lines)
+        } catch {
+            status = .failed(tr("AI 校准失败：\(error.localizedDescription)", "AI timing failed: \(error.localizedDescription)"))
             return nil
         }
-
-        try? data.write(to: cacheURL)
-        status = .done
-        fixCount = Self.changedCount(output)
-        return apply(output, to: lines)
     }
 
     /// 真正改掉的读音有几处（"保持原样"的不算）
@@ -151,10 +81,8 @@ final class AIAligner {
         output.lines.reduce(0) { $0 + ($1.fixes ?? []).filter { $0.changed ?? true }.count }
     }
 
-    /// 换歌时停掉正在跑的分析
+    /// 换歌时：不再等这首歌的结果（后台算完会存进缓存，下次直接用）
     func cancel() {
-        process?.terminate()
-        process = nil
         if status == .running { status = .idle }
     }
 
@@ -164,51 +92,6 @@ final class AIAligner {
         status = .idle
         progress = ""
         fixCount = 0
-    }
-
-    // MARK: - 运行 Python
-
-    private func run(arguments: [String]) async -> Int32 {
-        let process = Process()
-        process.executableURL = Self.python
-        process.arguments = arguments
-        process.currentDirectoryURL = Self.labFolder
-
-        // 从 App 里启动时没有终端的环境，要自己告诉它 ffmpeg 等工具在哪里
-        var env = ProcessInfo.processInfo.environment
-        let venvBin = Self.labFolder.appendingPathComponent(".venv/bin").path
-        env["PATH"] = [venvBin, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].joined(separator: ":")
-        env["PYTHONUNBUFFERED"] = "1"
-        process.environment = env
-
-        // 读进度（脚本把进度写在 stderr）
-        let pipe = Pipe()
-        process.standardError = pipe
-        process.standardOutput = FileHandle.nullDevice
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            let last = text.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
-            Task { @MainActor in
-                self?.log += text
-                if !last.isEmpty { self?.progress = last }
-            }
-        }
-
-        self.process = process
-        return await withCheckedContinuation { continuation in
-            process.terminationHandler = { finished in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                continuation.resume(returning: finished.terminationStatus)
-            }
-            do {
-                try process.run()
-            } catch {
-                pipe.fileHandleForReading.readabilityHandler = nil
-                self.log = "启动失败：\(error.localizedDescription)"
-                continuation.resume(returning: -1)
-            }
-        }
     }
 
     // MARK: - 把结果套回歌词
@@ -272,7 +155,7 @@ final class AIAligner {
 
     /// 同一首歌文件 + 同一份歌词 → 同一个名字
     private func cacheKey(song: NowPlaying, lines: [LyricLine]) -> String {
-        // v4：读音词表和门槛改过，以前的结果要重新算
+        // v5：读音词表和门槛改过，以前的结果要重新算
         let raw = "v5\n" + song.fileURL.path + "\n" + lines.map { "\($0.time)\t\($0.text)" }.joined(separator: "\n")
         return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -290,7 +173,7 @@ private struct AlignInput: Encodable {
     let lines: [Line]
 }
 
-/// AI 对齐的结果（Python 版和原生版格式一样，也是缓存文件的格式）
+/// AI 对齐的结果（也是缓存文件的格式）
 nonisolated struct AlignOutput: Codable, Sendable {
     struct Word: Codable, Sendable {
         let text: String

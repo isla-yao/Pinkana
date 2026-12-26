@@ -13,7 +13,7 @@ final class PlayerMonitor {
     /// 机器翻译（主窗口和桌面歌词共用）
     let translator = LyricsTranslator()
 
-    /// AI 校准歌词时间（实验功能）
+    /// AI 校准歌词时间
     let aligner = AIAligner()
     private var alignTask: Task<Void, Never>?
 
@@ -245,8 +245,7 @@ final class PlayerMonitor {
 
         let trackID = song.trackID
         alignTask = Task {
-            guard let aligned = await aligner.align(song: song, lines: lyrics.lines,
-                                                    native: settings.aiEngine == .native) else { return }
+            guard let aligned = await aligner.align(song: song, lines: lyrics.lines) else { return }
             // 算的过程中换了歌、换了歌词，就不用了
             guard !Task.isCancelled,
                   self.currentTrackID == trackID,
@@ -261,7 +260,6 @@ final class PlayerMonitor {
     private func observeAISetting() {
         withObservationTracking {
             _ = settings.aiAlign
-            _ = settings.aiEngine
         } onChange: {
             Task { @MainActor in
                 self.runAIAlignIfNeeded()

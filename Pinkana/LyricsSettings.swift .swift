@@ -167,11 +167,6 @@ final class LyricsSettings {
         didSet { UserDefaults.standard.set(desktopEnabled, forKey: "desktopEnabled") }
     }
 
-    /// 锁定桌面歌词：锁定时只显示歌词、可以拖动；解锁后出现编辑栏，可以改字号、字体、颜色和大小
-    var desktopLocked: Bool {
-        didSet { UserDefaults.standard.set(desktopLocked, forKey: "desktopLocked") }
-    }
-
     // MARK: - 主窗口主题
 
     var windowTheme: WindowTheme {
@@ -241,16 +236,11 @@ final class LyricsSettings {
         didSet { UserDefaults.standard.set(leadTime, forKey: "leadTime") }
     }
 
-    // MARK: - AI（实验功能）
+    // MARK: - AI
 
     /// 用 AI 听歌，校准每句歌词的时间
     var aiAlign: Bool {
         didSet { UserDefaults.standard.set(aiAlign, forKey: "aiAlign") }
-    }
-
-    /// AI 用哪个引擎跑：Python（PinkanaLab）还是 Pinkana 自己（原生，测试中）
-    var aiEngine: AIEngine {
-        didSet { UserDefaults.standard.set(aiEngine.rawValue, forKey: "aiEngine") }
     }
 
     /// 卡拉 OK：唱到哪个字，哪个字变色（需要 AI 校准）
@@ -333,14 +323,10 @@ final class LyricsSettings {
         showTranslation  = d.object(forKey: "showTranslation") as? Bool ?? false
         translationTarget = TranslationTarget(rawValue: d.string(forKey: "translationTarget") ?? "") ?? .auto
         desktopEnabled   = d.object(forKey: "desktopEnabled") as? Bool ?? true
-        desktopLocked    = d.object(forKey: "desktopLocked") as? Bool ?? true
         leadTime         = d.object(forKey: "leadTime") as? Double ?? 0.5
         aiAlign          = d.object(forKey: "aiAlign") as? Bool ?? false
         karaoke          = d.object(forKey: "karaoke") as? Bool ?? true
         focusEffect      = d.object(forKey: "focusEffect") as? Bool ?? true
-        // 没选过的话：装了模型就用原生，没装但有 PinkanaLab 就用 Python
-        aiEngine         = AIEngine(rawValue: d.string(forKey: "aiEngine") ?? "")
-                           ?? (AIAligner.isInstalled && !ModelStore.isInstalled ? .python : .native)
         windowTheme      = WindowTheme(rawValue: d.string(forKey: "windowTheme") ?? "") ?? .cover
         customFill       = CustomFill(rawValue: d.string(forKey: "customFill") ?? "") ?? .color
         customOpacity    = d.object(forKey: "customOpacity") as? Double ?? 1
@@ -380,7 +366,6 @@ final class LyricsSettings {
     }
 }
 
-/// AI 引擎
 /// 卡拉 OK 高亮颜色
 enum HighlightMode: String, CaseIterable, Identifiable {
     case theme, cover, custom
@@ -392,19 +377,6 @@ enum HighlightMode: String, CaseIterable, Identifiable {
         case .theme: tr("跟着主题", "Match theme")
         case .cover: tr("跟着封面", "Match album art")
         case .custom: tr("自己选", "Custom")
-        }
-    }
-}
-
-enum AIEngine: String, CaseIterable, Identifiable {
-    case python, native
-    var id: String { rawValue }
-
-    @MainActor
-    var title: String {
-        switch self {
-        case .python: tr("Python（PinkanaLab）", "Python (PinkanaLab)")
-        case .native: tr("原生（推荐）", "Native (recommended)")
         }
     }
 }

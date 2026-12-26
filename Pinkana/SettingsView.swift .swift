@@ -125,8 +125,8 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // MARK: AI（实验功能）
-            Section(tr("AI（实验功能）", "AI (Experimental)")) {
+            // MARK: AI
+            Section("AI") {
                 Toggle(tr("AI 校准歌词时间", "AI lyric timing"), isOn: $settings.aiAlign)
                 Toggle(tr("卡拉 OK 逐字高亮", "Karaoke word highlight"), isOn: $settings.karaoke)
                     .disabled(!settings.aiAlign)
@@ -138,24 +138,11 @@ struct SettingsView: View {
                     ColorPicker(tr("唱过的字", "Sung words"), selection: $settings.karaokeColor)
                         .disabled(!settings.aiAlign || !settings.karaoke)
                 }
-                Picker(tr("AI 引擎", "AI engine"), selection: $settings.aiEngine) {
-                    ForEach(AIEngine.allCases) { Text($0.title).tag($0) }
-                }
-                .disabled(!settings.aiAlign)
-                if settings.aiEngine == .native {
-                    ModelDownloadRow()
-                }
-                if AIAligner.isInstalled {
-                    Text(tr("AI 会在你的电脑上听歌，找出每句、每个字实际唱出来的时间。每首歌第一次播放时在后台分析 1～2 分钟，结果会保存下来。",
-                            "AI listens to the song on your Mac to find when each line and word is sung. The first play of each song takes 1–2 minutes in the background; results are saved."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(tr("需要先在终端装好 PinkanaLab（~/PinkanaLab），并放入 pinkana_align.py",
-                            "Requires PinkanaLab (~/PinkanaLab) set up in Terminal, with pinkana_align.py"))
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
+                ModelDownloadRow()
+                Text(tr("AI 会在你的电脑上听歌，找出每句、每个字实际唱出来的时间，并校对读音。每首歌第一次播放时在后台分析 1～2 分钟，结果会保存下来。",
+                        "AI listens to the song on your Mac to find when each line and word is sung, and checks readings. The first play of each song takes 1–2 minutes in the background; results are saved."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             // MARK: 桌面歌词
@@ -197,9 +184,6 @@ struct ModelDownloadRow: View {
             case .installed:
                 Label(tr("AI 模型已安装", "AI model installed"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
-            case .notInstalled where NativeAligner.isModelInstalled:
-                // 开发时：用的是 PinkanaLab 里自己转换的模型
-                Label(tr("正在使用 PinkanaLab 里的模型", "Using the model in PinkanaLab"), systemImage: "hammer")
                     .foregroundStyle(.secondary)
                 downloadButton
             case .notInstalled:
