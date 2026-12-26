@@ -124,7 +124,8 @@ enum NativeAligner {
                 var options: [ReadingOption] = []
                 var preferred: String?
                 // 词表里的特殊读法（运命→さだめ、私→わたし…），排在最前面的是最常用的读法
-                for (key, readings) in ReadingTables.ja where surface.hasPrefix(key) {
+                for key in ReadingTables.jaKeys where surface.hasPrefix(key) {
+                    let readings = ReadingTables.ja[key]!
                     let rest = String(surface.dropFirst(key.count))
                     guard !rest.contains(where: \.isCJK) else { continue }
                     options = readings.map {
@@ -192,7 +193,8 @@ nonisolated final class AlignEngine: @unchecked Sendable {
     static let frameSeconds = 0.02     // 每帧 20 毫秒
     static let before = 0.6            // 每句往前多找几秒
     static let after = 0.8             // 下一句开始后再多找几秒
-    static let margin: Float = 8       // 读音吻合度要好这么多才改（原生版的分数比 Python 版偏大，门槛也高一些）
+    static let margin: Float = 10      // 读音吻合度要好这么多才改（あたし 和 わたし 很像，门槛要高一些）
+    static let stylisticMargin: Float = 15   // 歌词特有的读法（瞬間→とき 等），门槛更高
     static let maxClip = 25.0          // 每句最多截这么多秒（模型一次最多能处理 30 秒）
 
     init(model: URL, vocab vocabURL: URL) throws {
@@ -259,7 +261,7 @@ nonisolated final class AlignEngine: @unchecked Sendable {
                 continue
             }
 
-            // 读音比对
+            // 读音比对：整句一起对齐，比较换上每个候选读音以后整句的吻合度
             var fixes: [AlignOutput.Fix] = []
             var baseScore = aligned.score
             for (w, token) in line.tokens.enumerated() where !token.options.isEmpty {
@@ -285,8 +287,11 @@ nonisolated final class AlignEngine: @unchecked Sendable {
                     }
                 } else {
                     // 日文：不确定时用词表里最常用的读法（不管系统词典原来标什么）
+                    // 「瞬間→とき」这种只有歌词才会用的特殊读法，要把握更大才改
+                    let key = token.options.first?.key ?? ""
+                    let margin = ReadingTables.jaStylistic.contains(key) ? Self.stylisticMargin : Self.margin
                     let preferred = scored.first { $0.option.shown == token.preferred } ?? scored[0]
-                    let pick = best.score - preferred.score > Self.margin ? best : preferred
+                    let pick = best.score - preferred.score > margin ? best : preferred
                     fixes.append(.init(text: pick.option.key, reading: pick.option.shown,
                                        changed: pick.option.roman != token.roman))
                     romans[w] = pick.option.roman
@@ -339,14 +344,14 @@ nonisolated final class AlignEngine: @unchecked Sendable {
     }
 
     /// 把这几个词（罗马字）对到这段声音上；词和词之间插"跳过"标记，没唱歌词的声音可以跳过
-    private func align(_ emissions: [[Float]], _ words: [String], scoreOnly: Bool = false) -> Aligned? {
+    private func align(_ emissions: [[Float]], _ words: [String], stars: Bool = true, scoreOnly: Bool = false) -> Aligned? {
         var targets: [Int] = []
         var owner: [Int] = []          // 每个目标属于第几个词（-1 = 跳过标记）
         for (w, word) in words.enumerated() {
-            targets.append(star); owner.append(-1)
+            if stars { targets.append(star); owner.append(-1) }
             for ch in word { if let id = vocab[ch] { targets.append(id); owner.append(w) } }
         }
-        targets.append(star); owner.append(-1)
+        if stars { targets.append(star); owner.append(-1) }
         let T = emissions.count, L = targets.count, S = 2 * L + 1
         guard T > 0, L > 0 else { return nil }
 
@@ -448,17 +453,22 @@ nonisolated enum ReadingTables {
         "本気": ["ほんき", "まじ"], "地球": ["ちきゅう", "ほし"], "宇宙": ["うちゅう", "そら"],
         "未来": ["みらい", "あす", "あした"], "明日": ["あした", "あす"],
         "永遠": ["えいえん", "とわ"], "永久": ["えいきゅう", "とわ"],
-        "時間": ["じかん", "とき"], "瞬間": ["しゅんかん", "とき"], "時": ["とき", "じ"],
+        "時間": ["じかん", "とき"], "瞬間": ["しゅんかん", "とき"],
         "理由": ["りゆう", "わけ"], "現実": ["げんじつ", "りある"], "故郷": ["こきょう", "ふるさと"],
         "強敵": ["きょうてき", "とも"], "仲間": ["なかま", "とも"], "親友": ["しんゆう", "とも"],
         "記憶": ["きおく", "めもりー"], "奇跡": ["きせき", "みらくる"], "物語": ["ものがたり", "すとーりー"],
         "私": ["わたし", "わたくし", "あたし"], "何": ["なに", "なん"],
-        "今日": ["きょう", "こんにち"], "生命": ["せいめい", "いのち"], "命": ["いのち", "めい"],
-        "本当": ["ほんとう", "ほんと"], "心": ["こころ", "しん"], "空": ["そら", "から", "くう"],
-        "一人": ["ひとり", "いちにん"], "二人": ["ふたり", "ににん"], "世界": ["せかい", "ほし"],
-        "日": ["ひ", "にち", "か"], "上手": ["じょうず", "うま"], "微笑": ["ほほえ"],
-        "風": ["かぜ", "ふう"], "夢": ["ゆめ", "む"], "涙": ["なみだ", "るい"],
+        "生命": ["せいめい", "いのち"], "本当": ["ほんとう", "ほんと"], "空": ["そら", "から"],
+        "世界": ["せかい", "ほし"], "上手": ["じょうず", "うま"],
+        // 心→しん、夢→む、日→にち 这种单个汉字的音读，歌里几乎不会单独这样唱，
+        // 而且字母少的读音 AI 打分天生占便宜，容易误判，所以不放进来
     ]
+
+    /// 平时就有两种读法的词（明日、私…）以外，都是歌词才会用的特殊读法：要把握更大才改
+    static let jaStylistic: Set<String> = Set(ja.keys).subtracting(["明日", "私", "何", "空", "本当"])
+
+    /// 词表的词，长的排前面（「時間」要比「時」先匹配）；字典本身的顺序每次运行都不一样
+    static let jaKeys: [String] = ja.keys.sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
 
     /// 去掉声调、只留 a-z
     static func plain(_ text: String) -> String {

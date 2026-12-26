@@ -107,6 +107,22 @@ struct ContentView: View {
                         .ignoresSafeArea()
                 }
             }
+        } else if settings.windowTheme == .cover, let image = AlbumArt.shared.image {
+            // 专辑封面：放大、很模糊，再压暗，白色歌词才看得清
+            Color.black
+                .overlay {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .blur(radius: 50)
+                        .saturation(1.3)
+                }
+                .overlay(Color.black.opacity(0.42))
+                .clipped()
+                .ignoresSafeArea()
+                .id(ObjectIdentifier(image))
+                .transition(.opacity)
+                .animation(.easeInOut(duration: 0.8), value: ObjectIdentifier(image))
         } else if let theme {
             LinearGradient(colors: [theme.top, theme.bottom], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
@@ -135,14 +151,8 @@ struct ContentView: View {
             Button {
                 monitor.togglePlayPause()
             } label: {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(LinearGradient(colors: accent, startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 40, height: 40)
-                    .overlay {
-                        Image(systemName: song.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
+                // 有封面就显示封面，鼠标移上去才出现 ▶ / ⏸；没有封面就是彩色方块
+                CoverButton(image: AlbumArt.shared.image, isPlaying: song.isPlaying, accent: accent)
             }
             .buttonStyle(.plain)
             .help(song.isPlaying ? tr("暂停", "Pause") : tr("播放", "Play"))
@@ -214,6 +224,8 @@ struct ContentView: View {
 
     /// 用户最后一次滚动歌词的时间；滚动后 4 秒内不自动跟随
     private static let browseTimeout: TimeInterval = 4
+    /// 换句时滚动的手感：带一点点弹性
+    static let lineSpring = Animation.spring(response: 0.6, dampingFraction: 0.82)
 
     private func lyricsList(_ lyrics: LoadedLyrics) -> some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { context in
@@ -229,7 +241,10 @@ struct ContentView: View {
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             lineRow(line, isCurrent: index == playing,
                                     karaoke: index == playing && settings.karaoke && line.words != nil,
-                                    deadline: lyrics.lines.indices.contains(index + 1) ? lyrics.lines[index + 1].time : nil)
+                                    deadline: lyrics.lines.indices.contains(index + 1) ? lyrics.lines[index + 1].time : nil,
+                                    // 离正在唱的那句有多远；浏览时不聚焦，每句都看得清
+                                    focusDistance: settings.focusEffect && !browsing && playing >= 0
+                                        ? abs(index - playing) : 0)
                                 .id(index)
                         }
                         Color.clear.frame(height: 90)
@@ -253,12 +268,12 @@ struct ContentView: View {
                 // 没在浏览时，正在唱的那句自动滚到中间
                 .onChange(of: playing) {
                     guard !browsing, playing >= 0 else { return }
-                    withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(playing, anchor: .center) }
+                    withAnimation(Self.lineSpring) { proxy.scrollTo(playing, anchor: .center) }
                 }
                 // 浏览结束（4 秒没动），滚回正在唱的那句
                 .onChange(of: browsing) {
                     guard !browsing, playing >= 0 else { return }
-                    withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(playing, anchor: .center) }
+                    withAnimation(Self.lineSpring) { proxy.scrollTo(playing, anchor: .center) }
                 }
                 .onAppear {
                     if playing >= 0 { proxy.scrollTo(playing, anchor: .center) }
@@ -288,11 +303,13 @@ struct ContentView: View {
     }
 
     /// 一行歌词：正在唱的大而清楚，其他小而淡。鼠标移上去，旁边出现 ▶ 从这句开始播放
-    private func lineRow(_ line: LyricLine, isCurrent: Bool, karaoke: Bool, deadline: Double?) -> some View {
+    private func lineRow(_ line: LyricLine, isCurrent: Bool, karaoke: Bool, deadline: Double?,
+                         focusDistance: Int) -> some View {
         LyricRowView(line: line,
                      isCurrent: isCurrent,
                      karaoke: karaoke,
                      deadline: deadline,
+                     focusDistance: focusDistance,
                      currentColor: currentColor,
                      otherColor: otherColor,
                      accent: accent.first ?? .pink) {
@@ -358,6 +375,8 @@ struct LyricRowView: View {
     let karaoke: Bool
     /// 下一句开始的时间（这句的颜色要在这之前盖满）
     let deadline: Double?
+    /// 聚焦效果：离正在唱的那句隔了几句（0 = 不模糊）
+    let focusDistance: Int
     let currentColor: Color
     let otherColor: Color
     let accent: Color
@@ -377,6 +396,9 @@ struct LyricRowView: View {
                 lineContent(sung: nil)
             }
         }
+        // 聚焦：越远越淡、越模糊；鼠标移上去就变清楚
+        .blur(radius: hovering ? 0 : focusBlur)
+        .opacity(hovering ? 1 : focusOpacity)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
@@ -409,7 +431,16 @@ struct LyricRowView: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
-        .animation(.easeOut(duration: 0.25), value: isCurrent)
+        .animation(ContentView.lineSpring, value: isCurrent)
+        .animation(.easeInOut(duration: 0.5), value: focusDistance)
+    }
+
+    private var focusBlur: Double {
+        isCurrent || focusDistance == 0 ? 0 : min(Double(focusDistance), 4) * 0.9
+    }
+
+    private var focusOpacity: Double {
+        isCurrent || focusDistance == 0 ? 1 : max(0.9 - Double(focusDistance) * 0.13, 0.35)
     }
 
     private static func timeText(_ seconds: Double) -> String {
@@ -427,7 +458,7 @@ struct LyricRowView: View {
                          color: isCurrent ? currentColor : otherColor.opacity(0.85),
                          style: settings.showFurigana ? settings.rubyStyle : nil,
                          sung: sung,
-                         sungColor: accent,
+                         sungColor: settings.highlightColor,
                          fixes: line.readingFixes)
             if settings.showTranslation, let translation = monitor.translator.translation(for: line) {
                 Text(translation)
@@ -435,6 +466,38 @@ struct LyricRowView: View {
                     .foregroundStyle(otherColor)
             }
         }
+    }
+}
+
+/// 顶部左边的小封面，同时也是播放 / 暂停按钮
+struct CoverButton: View {
+    let image: NSImage?
+    let isPlaying: Bool
+    let accent: [Color]
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                LinearGradient(colors: accent, startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            if image == nil || hovering || !isPlaying {
+                Color.black.opacity(image == nil ? 0 : 0.35)
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 44, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .shadow(color: .black.opacity(image == nil ? 0 : 0.25), radius: 4, y: 2)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
     }
 }
 

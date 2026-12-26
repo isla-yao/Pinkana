@@ -27,6 +27,15 @@ struct SettingsView: View {
                     }
                 }
 
+                Toggle(tr("聚焦正在唱的歌词", "Focus on the current line"), isOn: $settings.focusEffect)
+
+                if settings.windowTheme == .cover {
+                    Text(tr("用正在播放的歌的专辑封面当背景；没有封面时用深色背景",
+                            "Uses the current song’s album art as the background, or a dark background when there is none"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 if settings.windowTheme == .custom {
                     // 和 PPT 的"背景格式"一样：先选填充方式
                     Picker(tr("填充", "Fill"), selection: $settings.customFill) {
@@ -118,6 +127,14 @@ struct SettingsView: View {
                 Toggle(tr("AI 校准歌词时间", "AI lyric timing"), isOn: $settings.aiAlign)
                 Toggle(tr("卡拉 OK 逐字高亮", "Karaoke word highlight"), isOn: $settings.karaoke)
                     .disabled(!settings.aiAlign)
+                Picker(tr("高亮颜色", "Highlight color"), selection: $settings.highlightMode) {
+                    ForEach(HighlightMode.allCases) { Text($0.title).tag($0) }
+                }
+                .disabled(!settings.aiAlign || !settings.karaoke)
+                if settings.highlightMode == .custom {
+                    ColorPicker(tr("唱过的字", "Sung words"), selection: $settings.karaokeColor)
+                        .disabled(!settings.aiAlign || !settings.karaoke)
+                }
                 Picker(tr("AI 引擎", "AI engine"), selection: $settings.aiEngine) {
                     ForEach(AIEngine.allCases) { Text($0.title).tag($0) }
                 }
@@ -149,8 +166,6 @@ struct SettingsView: View {
                     Text(tr("大小", "Size"))
                 }
                 ColorPicker(tr("文字颜色", "Text color"), selection: $settings.textColor)
-                ColorPicker(tr("唱过的字（卡拉 OK）", "Sung words (karaoke)"), selection: $settings.karaokeColor)
-                    .disabled(!settings.aiAlign || !settings.karaoke)
                 ColorPicker(tr("描边颜色", "Outline color"), selection: $settings.strokeColor)
 
                 Button(tr("重置位置（屏幕下方正中间）", "Reset Position")) {

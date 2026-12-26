@@ -120,6 +120,13 @@ final class PlayerMonitor {
         fetchedAt = Date()
         if newStatus != status { status = newStatus }
 
+        // 换歌了 → 读新的专辑封面
+        if case .playing(let song) = newStatus {
+            AlbumArt.shared.load(for: song.fileURL)
+        } else if newStatus == .notRunning || newStatus == .idle {
+            AlbumArt.shared.load(for: nil)
+        }
+
         // 换歌了 → 重新找歌词
         if case .playing(let song) = newStatus, song.trackID != currentTrackID {
             currentTrackID = song.trackID

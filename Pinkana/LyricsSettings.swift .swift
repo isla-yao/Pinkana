@@ -71,13 +71,14 @@ enum TranslationTarget: String, CaseIterable, Identifiable {
 
 /// 主窗口的配色
 enum WindowTheme: String, CaseIterable, Identifiable {
-    case system, sakura, night, mint, custom
+    case system, cover, sakura, night, mint, custom
 
     var id: String { rawValue }
     @MainActor
     var title: String {
         switch self {
         case .system: tr("默认", "Default")
+        case .cover: tr("专辑封面", "Album Art")
         case .sakura: tr("樱花", "Sakura")
         case .night: tr("夜空", "Night Sky")
         case .mint: tr("薄荷", "Mint")
@@ -195,6 +196,8 @@ final class LyricsSettings {
         switch windowTheme {
         case .system:
             return nil
+        case .cover:
+            return AlbumArt.shared.themeColors
         case .sakura:
             return ThemeColors(top: Color(hex: 0xFFE6EE), bottom: Color(hex: 0xEED9F7),
                                current: Color(hex: 0xB0245B), other: Color(hex: 0x8E6A7A),
@@ -271,9 +274,28 @@ final class LyricsSettings {
         didSet { UserDefaults.standard.set(showBackground, forKey: "showBackground") }
     }
 
-    /// 桌面歌词卡拉 OK：已经唱过的字的颜色
+    /// 聚焦效果：正在唱的那句清楚，其他句子淡一点、模糊一点
+    var focusEffect: Bool {
+        didSet { UserDefaults.standard.set(focusEffect, forKey: "focusEffect") }
+    }
+
+    /// 卡拉 OK 高亮颜色用哪种：跟着主题，还是自己选
+    var highlightMode: HighlightMode {
+        didSet { UserDefaults.standard.set(highlightMode.rawValue, forKey: "highlightMode") }
+    }
+
+    /// 自己选的卡拉 OK 颜色（主窗口和桌面歌词共用）
     var karaokeColor: Color {
         didSet { Self.save(karaokeColor, key: "karaokeColor") }
+    }
+
+    /// 唱过的字实际用的颜色
+    var highlightColor: Color {
+        switch highlightMode {
+        case .custom: karaokeColor
+        case .cover: AlbumArt.shared.color ?? themeColors?.accent.first ?? .pink
+        case .theme: themeColors?.accent.first ?? .pink
+        }
     }
 
     var textColor: Color {
@@ -301,10 +323,11 @@ final class LyricsSettings {
         leadTime         = d.object(forKey: "leadTime") as? Double ?? 0.5
         aiAlign          = d.object(forKey: "aiAlign") as? Bool ?? false
         karaoke          = d.object(forKey: "karaoke") as? Bool ?? true
+        focusEffect      = d.object(forKey: "focusEffect") as? Bool ?? true
         // 没选过的话：装了模型就用原生，没装但有 PinkanaLab 就用 Python
         aiEngine         = AIEngine(rawValue: d.string(forKey: "aiEngine") ?? "")
                            ?? (AIAligner.isInstalled && !ModelStore.isInstalled ? .python : .native)
-        windowTheme      = WindowTheme(rawValue: d.string(forKey: "windowTheme") ?? "") ?? .system
+        windowTheme      = WindowTheme(rawValue: d.string(forKey: "windowTheme") ?? "") ?? .cover
         customFill       = CustomFill(rawValue: d.string(forKey: "customFill") ?? "") ?? .color
         customOpacity    = d.object(forKey: "customOpacity") as? Double ?? 1
         snapshotBlur     = d.object(forKey: "snapshotBlur") as? Double ?? 12
@@ -319,6 +342,9 @@ final class LyricsSettings {
         showBackground   = d.object(forKey: "showBackground") as? Bool ?? false
         textColor        = Self.loadColor("textColor") ?? .white
         karaokeColor     = Self.loadColor("karaokeColor") ?? Color(hex: 0x4FC3F7)
+        // 以前自己选过颜色的，继续用自己的颜色
+        highlightMode    = HighlightMode(rawValue: d.string(forKey: "highlightMode") ?? "")
+                           ?? (d.object(forKey: "karaokeColor") != nil ? .custom : .theme)
         strokeColor      = Self.loadColor("strokeColor") ?? .black
         backgroundColor  = Self.loadColor("backgroundColor") ?? Color.black.opacity(0.35)
     }
@@ -341,6 +367,21 @@ final class LyricsSettings {
 }
 
 /// AI 引擎
+/// 卡拉 OK 高亮颜色
+enum HighlightMode: String, CaseIterable, Identifiable {
+    case theme, cover, custom
+    var id: String { rawValue }
+
+    @MainActor
+    var title: String {
+        switch self {
+        case .theme: tr("跟着主题", "Match theme")
+        case .cover: tr("跟着封面", "Match album art")
+        case .custom: tr("自己选", "Custom")
+        }
+    }
+}
+
 enum AIEngine: String, CaseIterable, Identifiable {
     case python, native
     var id: String { rawValue }
