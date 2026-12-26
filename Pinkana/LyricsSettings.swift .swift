@@ -33,39 +33,53 @@ enum LyricsFont: String, CaseIterable, Identifiable {
         switch self {
         case .standard: tr("标准", "Standard")
         case .rounded: tr("圆体", "Rounded")
-        case .serif: tr("衬线", "Serif")
+        case .serif: tr("明朝体 / 宋体", "Mincho / Song")
         }
     }
 }
 
-/// 翻译成哪种语言
-enum TranslationTarget: String, CaseIterable, Identifiable {
-    case auto, chinese, english, japanese
-
+/// 翻译成哪种语言：自动，或者 macOS 自带翻译支持的任何一种语言
+struct TranslationTarget: RawRepresentable, Hashable, Identifiable {
+    /// "auto" 或语言代码，例如 "zh-Hans"、"es"
+    let rawValue: String
     var id: String { rawValue }
 
+    static let auto = TranslationTarget(code: "auto")
+
+    private init(code: String) { rawValue = code }
+
+    init?(rawValue: String) {
+        guard !rawValue.isEmpty else { return nil }
+        // 以前存的是 chinese / english / japanese
+        let legacy = ["chinese": "zh-Hans", "english": "en", "japanese": "ja"]
+        self.rawValue = legacy[rawValue] ?? rawValue
+    }
+
+    /// macOS 自带翻译支持的语言（顺序：常用的在前面）
+    static let languageCodes = [
+        "zh-Hans", "zh-Hant", "en", "ja", "ko", "es", "fr", "de", "it", "pt-BR", "ru",
+        "ar", "hi", "id", "nl", "pl", "th", "tr", "uk", "vi",
+    ]
+
+    static let allCases: [TranslationTarget] = [.auto] + languageCodes.map { TranslationTarget(code: $0) }
+
+    /// 显示的名字：用界面语言写，后面带上这种语言自己的写法，例如「西班牙语 · Español」
     @MainActor
     var title: String {
-        switch self {
-        case .auto: tr("自动", "Automatic")
-        case .chinese: "简体中文"
-        case .english: "English"
-        case .japanese: "日本語"
-        }
+        guard rawValue != "auto" else { return tr("自动", "Automatic") }
+        let ui = Locale(identifier: Localization.shared.isEnglish ? "en" : "zh-Hans")
+        let inUI = ui.localizedString(forIdentifier: rawValue) ?? rawValue
+        let native = Locale(identifier: rawValue).localizedString(forIdentifier: rawValue) ?? rawValue
+        return inUI == native ? inUI : "\(inUI) · \(native)"
     }
 
     /// 具体的语言代码。自动：翻成界面语言；歌词本身就是界面语言时，改翻成英文（英文界面则翻成中文）
     @MainActor
     func languageCode(source: String?) -> String {
-        switch self {
-        case .chinese: return "zh-Hans"
-        case .english: return "en"
-        case .japanese: return "ja"
-        case .auto:
-            let ui = Localization.shared.isEnglish ? "en" : "zh-Hans"
-            guard ui == source else { return ui }
-            return ui == "en" ? "zh-Hans" : "en"
-        }
+        guard rawValue == "auto" else { return rawValue }
+        let ui = Localization.shared.isEnglish ? "en" : "zh-Hans"
+        guard ui == source else { return ui }
+        return ui == "en" ? "zh-Hans" : "en"
     }
 }
 

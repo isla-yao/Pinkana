@@ -457,6 +457,7 @@ struct LyricRowView: View {
                          weight: isCurrent ? .bold : .regular,
                          color: isCurrent ? currentColor : otherColor.opacity(0.85),
                          style: settings.showFurigana ? settings.rubyStyle : nil,
+                         design: settings.fontDesign.design,
                          sung: sung,
                          sungColor: settings.highlightColor,
                          fixes: line.readingFixes)

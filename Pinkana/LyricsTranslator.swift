@@ -1,8 +1,9 @@
 import SwiftUI
 import Observation
 import Translation
+import NaturalLanguage
 
-/// macOS 自带翻译：日文、中文歌词翻成选定的语言（同一句只翻译一次）
+/// macOS 自带翻译：任何语言的歌词翻成选定的语言（同一句只翻译一次）
 @MainActor
 @Observable
 final class LyricsTranslator {
@@ -56,12 +57,21 @@ final class LyricsTranslator {
         }
     }
 
-    /// 判断歌词是什么语言：有假名 → 日文；有汉字 → 中文；其他交给系统自动判断
+    /// 判断歌词是什么语言：有假名 → 日文；其他（中文简繁、英语、西班牙语……）用系统的语言识别
     private static func detectLanguage(_ lines: [LyricLine]) -> String? {
-        let all = lines.map(\.text).joined()
+        let all = lines.map(\.text).joined(separator: "\n")
         if Furigana.isJapanese(all) { return "ja" }
-        if Furigana.isChinese(all) { return "zh-Hans" }
-        return nil
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(all)
+        guard let language = recognizer.dominantLanguage, language != .undetermined else {
+            return Furigana.isChinese(all) ? "zh-Hans" : nil
+        }
+        switch language {
+        case .simplifiedChinese: return "zh-Hans"
+        case .traditionalChinese: return "zh-Hant"
+        case .portuguese: return "pt-BR"
+        default: return language.rawValue
+        }
     }
 
     func takePending() async -> [String] {

@@ -15,7 +15,28 @@ struct FuriganaText: View {
     /// AI 听音校对出来的读音（位置按这一行的字数算）
     var fixes: [ReadingFix] = []
 
-    private var font: Font { .system(size: fontSize, weight: weight, design: design) }
+    private var font: Font {
+        Self.lyricFont(size: fontSize, weight: weight, design: design, japanese: Furigana.isJapanese(text))
+    }
+
+    /// 歌词字体：系统字体的「圆体」「衬线」对汉字和假名不起作用，所以换成苹果自带的中日文字体
+    /// 日文：明朝体 = ヒラギノ明朝，圆体 = ヒラギノ丸ゴ；中文：衬线 = 宋体（Songti SC），圆体 = 圆体（Yuanti SC，没装就用系统圆体）
+    static func lyricFont(size: Double, weight: Font.Weight, design: Font.Design, japanese: Bool) -> Font {
+        switch design {
+        case .serif:
+            return .custom(japanese ? "Hiragino Mincho ProN" : "Songti SC", size: size).weight(weight)
+        case .rounded:
+            if japanese {
+                return .custom("Hiragino Maru Gothic ProN", size: size).weight(weight)
+            }
+            if NSFont(name: "Yuanti SC", size: 12) != nil {
+                return .custom("Yuanti SC", size: size).weight(weight)
+            }
+            return .system(size: size, weight: weight, design: .rounded)
+        default:
+            return .system(size: size, weight: weight)
+        }
+    }
 
     var body: some View {
         let segments = Self.applying(fixes, to: Furigana.annotate(text))
@@ -131,7 +152,7 @@ struct FuriganaText: View {
         let usesPinyin = segments.contains { $0.reading.map(Self.isLatin) ?? false }
         let hasReading = segments.contains { $0.reading != nil }
         let rubySize = fontSize * (usesPinyin ? 0.42 : 0.5)
-        let rubyFont = Font.system(size: rubySize, weight: weight, design: design)
+        let rubyFont = Self.lyricFont(size: rubySize, weight: weight, design: design, japanese: !usesPinyin)
         let starts = offsets(segments)
 
         if usesPinyin {

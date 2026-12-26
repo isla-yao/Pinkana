@@ -27,6 +27,9 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker(tr("歌词字体", "Lyrics font"), selection: $settings.fontDesign) {
+                    ForEach(LyricsFont.allCases) { Text($0.title).tag($0) }
+                }
                 Toggle(tr("聚焦正在唱的歌词", "Focus on the current line"), isOn: $settings.focusEffect)
 
                 if settings.windowTheme == .cover {
@@ -105,8 +108,8 @@ struct SettingsView: View {
                         Text(target.title).tag(target)
                     }
                 }
-                Text(tr("优先用双语歌词自带的翻译；没有的话用 macOS 自带翻译。自动：翻成界面语言，歌词本身就是界面语言时翻成英文",
-                        "Bilingual LRC files are used first, otherwise macOS translates. Automatic: into the app language, or Chinese if the lyrics are already in it."))
+                Text(tr("优先用双语歌词自带的翻译；没有的话用 macOS 自带翻译，任何语言的歌都能翻。自动：翻成界面语言，歌词本身就是界面语言时翻成英文。第一次翻某种语言时，系统会请你下载语言包",
+                        "Bilingual LRC files are used first, otherwise macOS translates songs in any language. Automatic: into the app language, or Chinese if the lyrics are already in it. macOS asks to download a language pack the first time."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
