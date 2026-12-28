@@ -100,13 +100,15 @@ enum NativeAligner {
     /// 日文：按词切开，用系统自带的日文分词取罗马字
     private static func japaneseTokens(_ text: String) -> [JobToken] {
         let ns = text as NSString
-        let tokenizer = CFStringTokenizerCreate(nil, text as CFString, CFRange(location: 0, length: ns.length),
+        let lookupNS = JapaneseVariants.normalize(text) as NSString   // 冰→氷 这种字形先换成日文的再查
+        let tokenizer = CFStringTokenizerCreate(nil, lookupNS as CFString, CFRange(location: 0, length: ns.length),
                                                 kCFStringTokenizerUnitWordBoundary, Locale(identifier: "ja") as CFLocale)
         var tokens: [JobToken] = []
         var type = CFStringTokenizerAdvanceToNextToken(tokenizer)
         while !type.isEmpty {
             let range = CFStringTokenizerGetCurrentTokenRange(tokenizer)
             let surface = ns.substring(with: NSRange(location: range.location, length: range.length))
+            let lookup = lookupNS.substring(with: NSRange(location: range.location, length: range.length))
             let latin = CFStringTokenizerCopyCurrentTokenAttribute(
                 tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String ?? surface
             let roman = ReadingTables.plain(ReadingTables.expandMacrons(latin))
@@ -114,12 +116,13 @@ enum NativeAligner {
                 var options: [ReadingOption] = []
                 var preferred: String?
                 // 词表里的特殊读法（运命→さだめ、私→わたし…），排在最前面的是最常用的读法
-                for key in ReadingTables.jaKeys where surface.hasPrefix(key) {
+                for key in ReadingTables.jaKeys where lookup.hasPrefix(key) {
                     let readings = ReadingTables.ja[key]!
-                    let rest = String(surface.dropFirst(key.count))
+                    let rest = String(lookup.dropFirst(key.count))
                     guard !rest.contains(where: \.isCJK) else { continue }
+                    let shownKey = String(surface.prefix(key.count))   // 歌词里原来的字
                     options = readings.map {
-                        ReadingOption(key: key, shown: $0, roman: ReadingTables.kanaRoman($0 + rest))
+                        ReadingOption(key: shownKey, shown: $0, roman: ReadingTables.kanaRoman($0 + rest))
                     }
                     preferred = readings.first
                     break
@@ -279,7 +282,8 @@ nonisolated final class AlignEngine: @unchecked Sendable {
                     // 日文：不确定时用词表里最常用的读法（不管系统词典原来标什么）
                     // 「瞬間→とき」这种只有歌词才会用的特殊读法，要把握更大才改
                     let key = token.options.first?.key ?? ""
-                    let margin = ReadingTables.jaStylistic.contains(key) ? Self.stylisticMargin : Self.margin
+                    let margin = ReadingTables.jaStylistic.contains(JapaneseVariants.normalize(key))
+                        ? Self.stylisticMargin : Self.margin
                     let preferred = scored.first { $0.option.shown == token.preferred } ?? scored[0]
                     let pick = best.score - preferred.score > margin ? best : preferred
                     fixes.append(.init(text: pick.option.key, reading: pick.option.shown,

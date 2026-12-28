@@ -8,6 +8,9 @@ import SwiftUI
 final class DesktopLyricsController {
     private var panel: NSPanel?
     private var settings: LyricsSettings?
+    /// 歌词框在窗口里的位置（SwiftUI 坐标：左上角为原点）
+    private var hitFrame: CGRect = .zero
+    private var mouseTimer: Timer?
 
     func setUp(monitor: PlayerMonitor, settings: LyricsSettings) {
         guard panel == nil, let screen = NSScreen.main else { return }
@@ -25,7 +28,7 @@ final class DesktopLyricsController {
         panel.hasShadow = false
         panel.level = .floating                 // 浮在普通窗口上面
         panel.hidesOnDeactivate = false
-        panel.ignoresMouseEvents = false        // 歌词可以点、可以拖；透明的地方仍然会点到下面的窗口
+        panel.ignoresMouseEvents = true         // 一开始不接收点击；鼠标移到歌词上才接收（见 updatePassThrough）
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
@@ -33,7 +36,8 @@ final class DesktopLyricsController {
             rootView: DesktopLyricsView(
                 maxWidth: width,
                 onDragChanged: { self.dragChanged() },
-                onDragEnded: { self.dragEnded() }
+                onDragEnded: { self.dragEnded() },
+                onHitFrame: { self.hitFrame = $0 }
             )
                 .environment(monitor)
                 .environment(settings)
@@ -42,6 +46,37 @@ final class DesktopLyricsController {
         self.panel = panel
         update()
         observeSettings()
+        startMousePassThrough()
+    }
+
+    // MARK: - 只有歌词那一块能点，其他透明的地方点击直接穿过去
+
+    /// 桌面歌词窗口是一整条很宽很高的透明窗口。
+    /// 每秒检查 20 次鼠标在不在歌词框上：不在的话，窗口就不接收点击，下面的图标、窗口都能照常点
+    private func startMousePassThrough() {
+        mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePassThrough() }
+        }
+    }
+
+    private func updatePassThrough() {
+        guard let panel, let content = panel.contentView else { return }
+        // 正在拖动时一直接收鼠标
+        if dragStartMouse != nil {
+            panel.ignoresMouseEvents = false
+            return
+        }
+        let flipped = NSRect(x: hitFrame.minX, y: content.bounds.height - hitFrame.maxY,
+                             width: hitFrame.width, height: hitFrame.height)
+        let onScreen = panel.convertToScreen(flipped).insetBy(dx: -8, dy: -8)
+        let inside = !hitFrame.isEmpty && onScreen.contains(NSEvent.mouseLocation)
+        if panel.ignoresMouseEvents == inside {
+            panel.ignoresMouseEvents = !inside
+            if !inside {
+                // 鼠标是在窗口不接收点击时离开的，收不到"离开"的消息，主动把按钮藏起来
+                NotificationCenter.default.post(name: .desktopLyricsMouseLeft, object: nil)
+            }
+        }
     }
 
     /// 按设置更新位置、高度、显示或隐藏
@@ -109,6 +144,10 @@ final class DesktopLyricsController {
     }
 }
 
+extension Notification.Name {
+    static let desktopLyricsMouseLeft = Notification.Name("PinkanaDesktopLyricsMouseLeft")
+}
+
 // MARK: - 桌面歌词内容
 
 struct DesktopLyricsView: View {
@@ -117,6 +156,8 @@ struct DesktopLyricsView: View {
     let maxWidth: CGFloat
     let onDragChanged: () -> Void
     let onDragEnded: () -> Void
+    /// 告诉窗口：歌词框现在在哪里（只有这一块接收点击）
+    let onHitFrame: (CGRect) -> Void
 
     /// 是否显示歌词上方的按钮
     @State private var showControls = false
@@ -137,6 +178,9 @@ struct DesktopLyricsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .modifier(TranslationRunner(translator: monitor.translator))
+        .onReceive(NotificationCenter.default.publisher(for: .desktopLyricsMouseLeft)) { _ in
+            withAnimation(.easeOut(duration: 0.15)) { showControls = false }
+        }
     }
 
     /// 下一句开始的时间
@@ -194,8 +238,10 @@ struct DesktopLyricsView: View {
                     .onEnded { _ in onDragEnded() }
             )
             .fixedSize()   // 框的宽度跟着句子长短走
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onHitFrame($0) }
         } else {
             Color.clear   // 间奏、没有歌词时什么都不显示
+                .onAppear { onHitFrame(.zero) }
         }
     }
 
@@ -258,12 +304,27 @@ struct DesktopLyricsView: View {
         return result
     }
 
-    /// 一句太长、超过屏幕宽度时，拆成两行
+    /// 一句太长、放不下时，拆成两行
+    /// 能用的宽度：桌面歌词往左或往右拖过的话，靠边那一侧会变窄，所以按离屏幕边最近的那一侧算
     private func rows(for text: String, style: RubyStyle?) -> [String] {
         let display = style == .inline && !Furigana.isChinese(text) ? FuriganaText.inlineString(text) : text
-        let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .bold)
-        let width = (display as NSString).size(withAttributes: [.font: font]).width
-        return width > maxWidth - 80 ? LineSplitter.split(text) : [text]
+        let width = (display as NSString).size(withAttributes: [.font: measureFont(for: text)]).width
+        let offset = min(abs(settings.horizontalOffset), maxWidth * 0.45)
+        let available = maxWidth - 2 * offset - 120   // 留出左右的边距和描边
+        return width > available ? LineSplitter.split(text) : [text]
+    }
+
+    /// 和实际显示用的字体一样宽（明朝体、圆体比系统字体宽一些）
+    private func measureFont(for text: String) -> NSFont {
+        let size = settings.fontSize
+        let japanese = Furigana.isJapanese(text)
+        let name: String?
+        switch settings.fontDesign.design {
+        case .serif: name = japanese ? "Hiragino Mincho ProN W6" : "Songti SC Bold"
+        case .rounded: name = japanese ? "Hiragino Maru Gothic ProN W4" : "Yuanti SC Bold"
+        default: name = nil
+        }
+        return name.flatMap { NSFont(name: $0, size: size) } ?? NSFont.systemFont(ofSize: size, weight: .bold)
     }
 
     // MARK: - 右下角圆点：拖动调整大小

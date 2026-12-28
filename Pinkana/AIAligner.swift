@@ -155,8 +155,8 @@ final class AIAligner {
 
     /// 同一首歌文件 + 同一份歌词 → 同一个名字
     private func cacheKey(song: NowPlaying, lines: [LyricLine]) -> String {
-        // v5：读音词表和门槛改过，以前的结果要重新算
-        let raw = "v5\n" + song.fileURL.path + "\n" + lines.map { "\($0.time)\t\($0.text)" }.joined(separator: "\n")
+        // v6：繁简字形（冰→氷）也能查读音了，以前的结果要重新算
+        let raw = "v6\n" + song.fileURL.path + "\n" + lines.map { "\($0.time)\t\($0.text)" }.joined(separator: "\n")
         return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
