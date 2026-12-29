@@ -14,10 +14,20 @@ enum AppActions {
 /// 主窗口右上角工具栏的开关：注音 / 翻译 / 桌面歌词 / 编辑歌词 / 设置
 struct LyricsToolbar: ToolbarContent {
     @Bindable var settings: LyricsSettings
+    let monitor: PlayerMonitor
     @Environment(\.openWindow) private var openWindow
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            Toggle(isOn: Binding(
+                get: { monitor.practice.isOn },
+                set: { $0 ? monitor.practice.start() : monitor.practice.stop() }
+            )) {
+                Label(tr("练歌", "Practice"), systemImage: "music.mic")
+            }
+            .help(tr("练歌模式：听一句唱一句、分段练习", "Practice mode: listen then sing, or loop a section"))
+            .disabled(monitor.lyricLines.isEmpty)
+
             Toggle(isOn: $settings.showFurigana) {
                 Label(tr("注音", "Furigana"), systemImage: "textformat")
             }

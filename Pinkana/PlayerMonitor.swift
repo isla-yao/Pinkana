@@ -31,6 +31,7 @@ final class PlayerMonitor {
         self.settings = settings
         observeTranslationSetting()
         observeAISetting()
+        practice.monitor = self
     }
 
     // MARK: - 给界面用的
@@ -52,8 +53,14 @@ final class PlayerMonitor {
         return []
     }
 
-    /// 推算某一刻的播放进度（播放中就按经过的时间往前推）
+    /// 歌词该显示到哪里：平时就是播放进度；练歌「轮到你唱」时，播放器暂停了，歌词照样按原唱的速度往前走
     func estimatedTime(at date: Date) -> Double? {
+        if let guide = practice.guideTime(at: date) { return guide }
+        return playerTime(at: date)
+    }
+
+    /// 推算某一刻播放器真正的播放进度（播放中就按经过的时间往前推）
+    func playerTime(at date: Date) -> Double? {
         guard case .playing(let song) = status else { return nil }
         var time = song.currentTime
         if song.isPlaying { time += date.timeIntervalSince(fetchedAt) }
@@ -98,6 +105,17 @@ final class PlayerMonitor {
         status = .playing(song)
     }
 
+    // MARK: - 练歌
+
+    /// 练歌模式（逐句跟练、听一句唱一句、分段练习）
+    let practice = PracticeSession()
+
+    /// 让播放器开始放 / 暂停（已经是那个状态就不动）
+    func setPlaying(_ playing: Bool) {
+        guard let song = currentSong, song.isPlaying != playing else { return }
+        togglePlayPause()
+    }
+
     // MARK: - 定时询问
 
     func start() {
@@ -127,9 +145,10 @@ final class PlayerMonitor {
             AlbumArt.shared.load(for: nil)
         }
 
-        // 换歌了 → 重新找歌词
+        // 换歌了 → 重新找歌词，循环也取消
         if case .playing(let song) = newStatus, song.trackID != currentTrackID {
             currentTrackID = song.trackID
+            practice.stop()
             loadLyrics(for: song)
         }
     }

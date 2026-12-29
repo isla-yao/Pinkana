@@ -5,6 +5,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
+
+    /// 点程序坞里的 Pinkana 图标：主窗口关掉了就重新打开
+    /// （桌面歌词也算一个窗口，所以不能只看"有没有窗口"，要看主窗口在不在）
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let mainVisible = sender.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible }
+        if !mainVisible {
+            MainActor.assumeIsolated { AppActions.showMainWindow() }
+        }
+        return true
+    }
 }
 
 @main

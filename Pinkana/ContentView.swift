@@ -46,7 +46,14 @@ struct ContentView: View {
         .background { themeBackground }
         // 自定义配色调低透明度时，窗口变半透明，透出后面的桌面
         .modifier(GlassWindow(enabled: settings.windowTheme == .custom && settings.customOpacity < 1))
-        .toolbar { LyricsToolbar(settings: settings) }
+        .toolbar { LyricsToolbar(settings: settings, monitor: monitor) }
+        // 空格键：播放 / 暂停
+        .background {
+            Button("") { monitor.togglePlayPause() }
+                .keyboardShortcut(.space, modifiers: [])
+                .opacity(0)
+                .allowsHitTesting(false)
+        }
         .toolbarBackground(settings.windowTheme == .system ? .automatic : .hidden, for: .windowToolbar)
         .modifier(TranslationRunner(translator: monitor.translator))
         // 把 LRC 文件拖进主窗口 → 绑定到正在播放的歌
@@ -139,6 +146,15 @@ struct ContentView: View {
             Rectangle()
                 .fill(otherColor.opacity(0.2))
                 .frame(height: 1)
+            if monitor.practice.isOn {
+                PracticeBar(practice: monitor.practice,
+                            accent: accent.first ?? .pink,
+                            textColor: currentColor,
+                            otherColor: otherColor)
+                Rectangle()
+                    .fill(otherColor.opacity(0.2))
+                    .frame(height: 1)
+            }
             lyricsArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -239,7 +255,7 @@ struct ContentView: View {
                         // 上下留空，第一句和最后一句也能停在中间
                         Color.clear.frame(height: 90)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
-                            lineRow(line, isCurrent: index == playing,
+                            lineRow(line, index: index, isCurrent: index == playing,
                                     karaoke: index == playing && settings.karaoke && line.words != nil,
                                     deadline: lyrics.lines.indices.contains(index + 1) ? lyrics.lines[index + 1].time : nil,
                                     // 离正在唱的那句有多远；浏览时不聚焦，每句都看得清
@@ -303,7 +319,7 @@ struct ContentView: View {
     }
 
     /// 一行歌词：正在唱的大而清楚，其他小而淡。鼠标移上去，旁边出现 ▶ 从这句开始播放
-    private func lineRow(_ line: LyricLine, isCurrent: Bool, karaoke: Bool, deadline: Double?,
+    private func lineRow(_ line: LyricLine, index: Int, isCurrent: Bool, karaoke: Bool, deadline: Double?,
                          focusDistance: Int) -> some View {
         LyricRowView(line: line,
                      isCurrent: isCurrent,
@@ -312,10 +328,17 @@ struct ContentView: View {
                      focusDistance: focusDistance,
                      currentColor: currentColor,
                      otherColor: otherColor,
-                     accent: accent.first ?? .pink) {
-            // 从这句的开头放（稍微提前一点，第一个字不会被切掉）
+                     accent: accent.first ?? .pink,
+                     inPractice: monitor.practice.range?.contains(index) ?? false,
+                     practicing: monitor.practice.isOn) {
             lastScrollAt = nil
-            monitor.seek(to: max(line.time - 0.3, 0))
+            if monitor.practice.isOn {
+                // 练歌时：从这句开始练（分段练习就练这句所在的段）
+                monitor.practice.select(line: index)
+            } else {
+                // 从这句的开头放（稍微提前一点，第一个字不会被切掉）
+                monitor.seek(to: max(line.time - 0.3, 0))
+            }
         }
     }
 
@@ -341,6 +364,10 @@ struct ContentView: View {
 
     private func footer(_ lyrics: LoadedLyrics) -> some View {
         HStack(spacing: 12) {
+            if monitor.practice.finished, !monitor.practice.isOn {
+                Label(tr("整首练完了 🎉", "Finished the whole song 🎉"), systemImage: "mic")
+                    .foregroundStyle(accent.first ?? .pink)
+            }
             Label(lyrics.source.title, systemImage: "text.quote")
             if settings.aiAlign {
                 aiStatus
@@ -364,6 +391,140 @@ struct ContentView: View {
     }
 }
 
+/// 练歌时，顶部的练歌控制条
+struct PracticeBar: View {
+    @Bindable var practice: PracticeSession
+    let accent: Color
+    let textColor: Color
+    let otherColor: Color
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Picker("", selection: $practice.mode) {
+                    ForEach(PracticeSession.Mode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer()
+                Button {
+                    practice.stop()
+                } label: {
+                    Label(tr("结束练歌", "End practice"), systemImage: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(otherColor)
+            }
+
+            if practice.mode == .section {
+                sectionChips
+                if practice.isSectionDone {
+                    // 这段唱完了，停下来让你想想唱得怎么样，再自己选
+                    HStack(spacing: 10) {
+                        Text(tr("这段唱完了", "Part finished"))
+                            .foregroundStyle(textColor)
+                        Button {
+                            practice.repeatSection()
+                        } label: {
+                            Label(tr("再来一遍", "Again"), systemImage: "arrow.counterclockwise")
+                        }
+                        Button {
+                            practice.continueToNextSection()
+                        } label: {
+                            Label(tr("继续下一段", "Next part"), systemImage: "forward.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(accent)
+                        Spacer()
+                    }
+                }
+            } else {
+                lineControls
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+    }
+
+    /// 听一句，唱一句：上一句 / 现在是听还是唱 / 下一句
+    private var lineControls: some View {
+        HStack(spacing: 10) {
+            Button { practice.previous() } label: { Image(systemName: "backward.end.fill") }
+                .buttonStyle(.plain)
+                .help(tr("上一句", "Previous line"))
+
+            TimelineView(.periodic(from: .now, by: 0.2)) { context in
+                Group {
+                    if practice.isYourTurn {
+                        Label(tr("第 \(practice.line + 1) 句 · 轮到你唱了 · \(Int(practice.secondsLeft(at: context.date).rounded(.up))) 秒",
+                                 "Line \(practice.line + 1) · Your turn · \(Int(practice.secondsLeft(at: context.date).rounded(.up))) s"),
+                              systemImage: "mic.fill")
+                            .foregroundStyle(accent)
+                    } else {
+                        Label(tr("第 \(practice.line + 1) 句 · 先听原唱", "Line \(practice.line + 1) · Listen"),
+                              systemImage: "ear")
+                            .foregroundStyle(textColor)
+                    }
+                }
+                .monospacedDigit()
+            }
+
+            Button { practice.next() } label: { Image(systemName: "forward.end.fill") }
+                .buttonStyle(.plain)
+                .help(tr("下一句", "Next line"))
+
+            Spacer()
+
+            // 轮到你唱时放伴奏；后面写着伴奏是从哪里来的
+            if practice.withAccompaniment, let source = practice.accompanimentSource {
+                Text(accompanimentText(source))
+                    .font(.caption)
+                    .foregroundStyle(otherColor)
+                    .lineLimit(1)
+            }
+            Toggle(tr("伴奏", "Backing"), isOn: $practice.withAccompaniment)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .foregroundStyle(otherColor)
+                .help(tr("轮到你唱时放这句的伴奏", "Play the backing track while it’s your turn"))
+        }
+        .foregroundStyle(accent)
+    }
+
+    private func accompanimentText(_ source: AccompanimentPlayer.Source) -> String {
+        switch source {
+        case .file: tr("用的伴奏文件", "Using backing track file")
+        case .vocalRemoved: tr("自动去人声", "Vocals removed automatically")
+        case .unavailable: tr("这首歌做不出伴奏", "No backing track for this song")
+        }
+    }
+
+    /// 分段练习：一段一个按钮，点哪段就循环哪段
+    private var sectionChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(practice.sections) { section in
+                    let selected = section.id == practice.section
+                    Button {
+                        practice.select(section: section.id)
+                    } label: {
+                        Text(section.isChorus
+                             ? tr("第 \(section.id + 1) 段 · 副歌", "Part \(section.id + 1) · Chorus")
+                             : tr("第 \(section.id + 1) 段", "Part \(section.id + 1)"))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(selected ? accent : otherColor.opacity(0.15)))
+                            .foregroundStyle(selected ? Color.white : textColor)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
 /// 歌词列表里的一行
 struct LyricRowView: View {
     @Environment(PlayerMonitor.self) private var monitor
@@ -380,6 +541,10 @@ struct LyricRowView: View {
     let currentColor: Color
     let otherColor: Color
     let accent: Color
+    /// 这句正在练
+    let inPractice: Bool
+    /// 在练歌模式里（▶ 变成「从这句开始练」）
+    let practicing: Bool
     let onPlay: () -> Void
 
     @State private var hovering = false
@@ -402,10 +567,10 @@ struct LyricRowView: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .padding(.horizontal, 36)   // 两边给 ▶ 按钮留位置
+        .padding(.horizontal, 36)   // 两边给时间、▶ 按钮留位置
         .background {
             RoundedRectangle(cornerRadius: 10)
-                .fill(otherColor.opacity(hovering ? 0.1 : 0))
+                .fill(inPractice ? accent.opacity(hovering ? 0.22 : 0.14) : otherColor.opacity(hovering ? 0.1 : 0))
         }
         // 鼠标移上去：左边出现这句的时间，右边出现 ▶
         .overlay(alignment: .leading) {
@@ -419,16 +584,18 @@ struct LyricRowView: View {
         .overlay(alignment: .trailing) {
             if hovering {
                 Button(action: onPlay) {
-                    Image(systemName: "play.circle.fill")
+                    Image(systemName: practicing ? "mic.circle.fill" : "play.circle.fill")
                         .font(.title2)
                         .foregroundStyle(accent)
                 }
                 .buttonStyle(.plain)
-                .help(tr("从这句开始播放", "Play from this line"))
+                .help(practicing ? tr("从这句开始练", "Practise from this line") : tr("从这句开始播放", "Play from this line"))
                 .padding(.trailing, 4)
             }
         }
         .contentShape(Rectangle())
+        // 练歌时：直接点一下这句，就从这句开始练
+        .onTapGesture { if practicing { onPlay() } }
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
         .animation(ContentView.lineSpring, value: isCurrent)
