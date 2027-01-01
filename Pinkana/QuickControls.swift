@@ -11,7 +11,7 @@ enum AppActions {
     }
 }
 
-/// 主窗口右上角工具栏的开关：注音 / 翻译 / 桌面歌词 / 编辑歌词 / 设置
+/// 主窗口右上角的工具栏，按用途分成四个按钮：唱歌 / 显示 / 歌词 / 设置
 struct LyricsToolbar: ToolbarContent {
     @Bindable var settings: LyricsSettings
     let monitor: PlayerMonitor
@@ -19,50 +19,60 @@ struct LyricsToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Toggle(isOn: Binding(
-                get: { monitor.practice.isOn },
-                set: { $0 ? monitor.practice.start() : monitor.practice.stop() }
-            )) {
-                Label(tr("练歌", "Practice"), systemImage: "music.mic")
+            // 唱歌：卡拉 OK、练歌。正在用的时候图标变成实心
+            Menu {
+                Toggle(isOn: Binding(
+                    get: { monitor.practice.isKaraoke },
+                    set: { monitor.practice.setKaraoke($0) }
+                )) {
+                    Label(tr("卡拉 OK", "Karaoke"), systemImage: "music.mic")
+                }
+                Toggle(isOn: Binding(
+                    get: { monitor.practice.isPractising },
+                    set: { monitor.practice.setPractising($0) }
+                )) {
+                    Label(tr("练歌", "Practice"), systemImage: "ear")
+                }
+            } label: {
+                Label(tr("唱歌", "Sing"),
+                      systemImage: monitor.practice.isOn ? "music.mic.circle.fill" : "music.mic")
             }
-            .help(tr("练歌模式：听一句唱一句、分段练习", "Practice mode: listen then sing, or loop a section"))
+            .menuIndicator(.hidden)
+            .help(tr("卡拉 OK、练歌", "Karaoke and practice"))
             .disabled(monitor.lyricLines.isEmpty)
 
-            Toggle(isOn: $settings.showFurigana) {
-                Label(tr("注音", "Furigana"), systemImage: "textformat")
-            }
-            .help(tr("显示 / 隐藏注音", "Show / hide furigana"))
-
-            Toggle(isOn: $settings.showTranslation) {
-                Label(tr("翻译", "Translation"), systemImage: "character.bubble")
-            }
-            .help(tr("显示 / 隐藏翻译", "Show / hide translation"))
-
-            Toggle(isOn: $settings.desktopEnabled) {
-                Label(tr("桌面歌词", "Desktop Lyrics"), systemImage: "macwindow")
-            }
-            .help(tr("显示 / 隐藏桌面歌词", "Show / hide desktop lyrics"))
-
-            Button {
-                openWindow(id: "search")
-                NSApp.activate()
+            // 显示：歌词上显示什么
+            Menu {
+                Toggle(tr("注音", "Furigana"), isOn: $settings.showFurigana)
+                Toggle(tr("翻译", "Translation"), isOn: $settings.showTranslation)
+                Divider()
+                Toggle(tr("桌面歌词", "Desktop Lyrics"), isOn: $settings.desktopEnabled)
             } label: {
-                Label(tr("搜索歌词", "Search Lyrics"), systemImage: "magnifyingglass")
+                Label(tr("显示", "View"), systemImage: "textformat")
             }
-            .help(tr("自己改歌名、歌手，从网上找歌词", "Edit the title and artist, then search online"))
+            .menuIndicator(.hidden)
+            .help(tr("注音、翻译、桌面歌词", "Furigana, translation, desktop lyrics"))
 
-            Button {
-                openWindow(id: "editor")
-                NSApp.activate()
+            // 歌词：搜索、编辑
+            Menu {
+                Button(tr("搜索歌词…", "Search Lyrics…"), systemImage: "magnifyingglass") {
+                    openWindow(id: "search")
+                    NSApp.activate()
+                }
+                Button(tr("编辑歌词…", "Edit Lyrics…"), systemImage: "square.and.pencil") {
+                    openWindow(id: "editor")
+                    NSApp.activate()
+                }
             } label: {
-                Label(tr("编辑歌词", "Edit Lyrics"), systemImage: "square.and.pencil")
+                Label(tr("歌词", "Lyrics"), systemImage: "square.and.pencil")
             }
-            .help(tr("修改、粘贴或导入这首歌的歌词", "Edit, paste or import lyrics for this song"))
+            .menuIndicator(.hidden)
+            .help(tr("搜索歌词、编辑歌词", "Search lyrics, edit lyrics"))
 
             SettingsLink {
                 Label(tr("设置", "Settings"), systemImage: "gearshape")
             }
-            .help(tr("注音样式、字号、颜色等设置", "Furigana style, font size, colors and more"))
+            .help(tr("设置", "Settings"))
         }
     }
 }

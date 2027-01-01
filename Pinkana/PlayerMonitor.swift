@@ -62,6 +62,8 @@ final class PlayerMonitor {
     /// 推算某一刻播放器真正的播放进度（播放中就按经过的时间往前推）
     func playerTime(at date: Date) -> Double? {
         guard case .playing(let song) = status else { return nil }
+        // 卡拉 OK：声音是 Pinkana 自己放的，看自己的进度
+        if let time = practice.karaokeTime { return min(time, song.duration) }
         var time = song.currentTime
         if song.isPlaying { time += date.timeIntervalSince(fetchedAt) }
         return min(time, song.duration)
@@ -86,6 +88,11 @@ final class PlayerMonitor {
 
     /// 跳到第几秒（进度条、点歌词都用这个）
     func seek(to seconds: Double) {
+        if practice.karaokeOn {
+            practice.karaokeSeek(to: seconds)
+            showKaraokeState()
+            return
+        }
         guard var song = currentSong, let player = players.first(where: { $0.name == song.player }) else { return }
         let target = min(max(seconds, 0), song.duration)
         player.seek(to: target, in: song)
@@ -97,6 +104,11 @@ final class PlayerMonitor {
 
     /// 播放 / 暂停
     func togglePlayPause() {
+        if practice.karaokeOn {
+            practice.karaokeToggle()
+            showKaraokeState()
+            return
+        }
         guard var song = currentSong, let player = players.first(where: { $0.name == song.player }) else { return }
         player.togglePlayPause(song)
         song.currentTime = estimatedTime(at: .now) ?? song.currentTime
@@ -107,8 +119,26 @@ final class PlayerMonitor {
 
     // MARK: - 练歌
 
-    /// 练歌模式（逐句跟练、听一句唱一句、分段练习）
+    /// 练歌模式（听一句唱一句、分段练习、卡拉 OK）
     let practice = PracticeSession()
+
+    /// 卡拉 OK 时，界面上的进度、播放 / 暂停显示 Pinkana 自己放的状态
+    func showKaraokeState() {
+        guard var song = currentSong, let time = practice.karaokeTime else { return }
+        song.currentTime = time
+        song.isPlaying = practice.karaokePlaying
+        fetchedAt = Date()
+        status = .playing(song)
+    }
+
+    /// 卡拉 OK 结束：把歌交还给播放器，从 time 秒接着放（或停在那里）
+    func takeBack(at time: Double, playing: Bool) {
+        guard var song = currentSong else { return }
+        song.isPlaying = false      // 卡拉 OK 时播放器一直是暂停的
+        status = .playing(song)
+        seek(to: time)
+        setPlaying(playing)
+    }
 
     /// 让播放器开始放 / 暂停（已经是那个状态就不动）
     func setPlaying(_ playing: Bool) {
@@ -134,7 +164,18 @@ final class PlayerMonitor {
     }
 
     private func refresh() {
-        let newStatus = pickStatus()
+        var newStatus = pickStatus()
+        if practice.karaokeOn {
+            if case .playing(var song) = newStatus, song.trackID == currentTrackID,
+               !song.isPlaying || practice.karaokeAge < 2 {
+                song.currentTime = practice.karaokeTime ?? song.currentTime
+                song.isPlaying = practice.karaokePlaying
+                newStatus = .playing(song)
+            } else {
+                // 你在播放器里又按了播放、换了歌，或者关掉了播放器：卡拉 OK 结束，听播放器的
+                practice.stop(songChanged: true)
+            }
+        }
         fetchedAt = Date()
         if newStatus != status { status = newStatus }
 
@@ -148,7 +189,7 @@ final class PlayerMonitor {
         // 换歌了 → 重新找歌词，循环也取消
         if case .playing(let song) = newStatus, song.trackID != currentTrackID {
             currentTrackID = song.trackID
-            practice.stop()
+            practice.stop(songChanged: true)
             loadLyrics(for: song)
         }
     }

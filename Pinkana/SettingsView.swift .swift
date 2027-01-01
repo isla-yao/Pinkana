@@ -145,11 +145,24 @@ struct SettingsView: View {
                     ColorPicker(tr("唱过的字", "Sung words"), selection: $settings.karaokeColor)
                         .disabled(!settings.aiAlign || !settings.karaoke)
                 }
-                ModelDownloadRow()
+                ModelDownloadRow(
+                    store: .shared,
+                    name: tr("校准模型", "Timing model"),
+                    note: tr("AI 在你的电脑上运行，歌曲不会上传。模型授权：CC-BY-NC-4.0（仅限非商业使用）。",
+                             "The AI runs on your Mac; nothing is uploaded. Model licence: CC-BY-NC-4.0 (non-commercial)."))
                 Text(tr("AI 会在你的电脑上听歌，找出每句、每个字实际唱出来的时间，并校对读音。每首歌第一次播放时在后台分析 1～2 分钟，结果会保存下来。",
                         "AI listens to the song on your Mac to find when each line and word is sung, and checks readings. The first play of each song takes 1–2 minutes in the background; results are saved."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            // MARK: AI 消音
+            Section(tr("AI 消音", "AI Vocal Removal")) {
+                ModelDownloadRow(
+                    store: .vocals,
+                    name: tr("消音模型", "Vocal removal model"),
+                    note: tr("练歌「轮到你唱」时，放 AI 分离出来的伴奏，原唱留多少可以自己调。每首歌第一次练的时候在后台分离，结果会保存下来。模型：Meta HTDemucs（Core ML 转换：slaughters85j）。",
+                             "In practice mode, your turn is accompanied by the AI-separated backing track, with as much of the original vocal as you like. Each song is separated in the background the first time you practise it. Model: Meta HTDemucs (Core ML conversion by slaughters85j)."))
             }
 
             // MARK: 桌面歌词
@@ -191,19 +204,19 @@ struct SettingsView: View {
 
 /// 设置里的"AI 模型"一行：没装就显示下载按钮，下载中显示进度
 struct ModelDownloadRow: View {
-    private var store = ModelStore.shared
+    let store: ModelStore
+    /// 模型叫什么，例如「校准模型」
+    let name: String
+    /// 下面的小字说明
+    let note: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             switch store.state {
             case .installed:
-                Label(tr("AI 模型已安装", "AI model installed"), systemImage: "checkmark.circle.fill")
+                Label(tr("\(name)已安装", "\(name) installed"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
-                    .foregroundStyle(.secondary)
-                downloadButton
             case .notInstalled:
-                Text(tr("原生引擎需要先下载 AI 模型（\(ModelStore.approximateSize)），只要下载一次",
-                        "The native engine needs the AI model (\(ModelStore.approximateSize)), downloaded once"))
                 downloadButton
             case .downloading(let fraction):
                 HStack {
@@ -220,15 +233,14 @@ struct ModelDownloadRow: View {
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 downloadButton
             }
-            Text(tr("Pinkana 用苹果自带的 Core ML 在你的电脑上运行 AI，直接分析原曲，歌曲不会上传。模型授权：CC-BY-NC-4.0（仅限非商业使用）。",
-                    "Pinkana runs the AI on your Mac with Apple's Core ML, on the original track. Nothing is uploaded. Model licence: CC-BY-NC-4.0 (non-commercial)."))
+            Text(note)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
     private var downloadButton: some View {
-        Button(tr("下载 AI 模型（\(ModelStore.approximateSize)）", "Download AI model (\(ModelStore.approximateSize))")) {
+        Button(tr("下载\(name)（\(store.approximateSize)）", "Download \(name) (\(store.approximateSize))")) {
             store.download()
         }
     }

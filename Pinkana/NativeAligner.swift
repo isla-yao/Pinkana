@@ -172,7 +172,7 @@ enum NativeAligner {
     }
 }
 
-enum NativeError: LocalizedError {
+nonisolated enum NativeError: LocalizedError {
     case message(String)
     var errorDescription: String? {
         if case .message(let text) = self { return text }

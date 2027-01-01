@@ -330,7 +330,7 @@ struct ContentView: View {
                      otherColor: otherColor,
                      accent: accent.first ?? .pink,
                      inPractice: monitor.practice.range?.contains(index) ?? false,
-                     practicing: monitor.practice.isOn) {
+                     practicing: monitor.practice.isPractising) {
             lastScrollAt = nil
             if monitor.practice.isOn {
                 // 练歌时：从这句开始练（分段练习就练这句所在的段）
@@ -365,7 +365,8 @@ struct ContentView: View {
     private func footer(_ lyrics: LoadedLyrics) -> some View {
         HStack(spacing: 12) {
             if monitor.practice.finished, !monitor.practice.isOn {
-                Label(tr("整首练完了 🎉", "Finished the whole song 🎉"), systemImage: "mic")
+                Label(monitor.practice.mode == .karaoke ? tr("唱完了 🎉", "Well sung 🎉")
+                      : tr("整首练完了 🎉", "Finished the whole song 🎉"), systemImage: "mic")
                     .foregroundStyle(accent.first ?? .pink)
             }
             Label(lyrics.source.title, systemImage: "text.quote")
@@ -391,7 +392,7 @@ struct ContentView: View {
     }
 }
 
-/// 练歌时，顶部的练歌控制条
+/// 练歌、卡拉 OK 时，顶部的控制条
 struct PracticeBar: View {
     @Bindable var practice: PracticeSession
     let accent: Color
@@ -401,17 +402,22 @@ struct PracticeBar: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Picker("", selection: $practice.mode) {
-                    ForEach(PracticeSession.Mode.allCases) { Text($0.title).tag($0) }
+                if practice.mode == .karaoke {
+                    karaokeControls
+                } else {
+                    Picker("", selection: $practice.mode) {
+                        ForEach(PracticeSession.Mode.practiceModes) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
                 Button {
                     practice.stop()
                 } label: {
-                    Label(tr("结束练歌", "End practice"), systemImage: "xmark.circle.fill")
+                    Label(practice.mode == .karaoke ? tr("结束", "End") : tr("结束练歌", "End practice"),
+                          systemImage: "xmark.circle.fill")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(otherColor)
@@ -439,8 +445,9 @@ struct PracticeBar: View {
                         Spacer()
                     }
                 }
-            } else {
+            } else if practice.mode == .listenSing {
                 lineControls
+                accompanimentControls
             }
         }
         .font(.callout)
@@ -476,28 +483,90 @@ struct PracticeBar: View {
                 .help(tr("下一句", "Next line"))
 
             Spacer()
-
-            // 轮到你唱时放伴奏；后面写着伴奏是从哪里来的
-            if practice.withAccompaniment, let source = practice.accompanimentSource {
-                Text(accompanimentText(source))
-                    .font(.caption)
-                    .foregroundStyle(otherColor)
-                    .lineLimit(1)
-            }
-            Toggle(tr("伴奏", "Backing"), isOn: $practice.withAccompaniment)
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .foregroundStyle(otherColor)
-                .help(tr("轮到你唱时放这句的伴奏", "Play the backing track while it’s your turn"))
         }
         .foregroundStyle(accent)
     }
 
-    private func accompanimentText(_ source: AccompanimentPlayer.Source) -> String {
-        switch source {
-        case .file: tr("用的伴奏文件", "Using backing track file")
-        case .vocalRemoved: tr("自动去人声", "Vocals removed automatically")
-        case .unavailable: tr("这首歌做不出伴奏", "No backing track for this song")
+    /// 卡拉 OK：「伴奏 / 原唱」切换，开头可以选首句导唱；伴奏还没准备好时显示进度
+    @ViewBuilder
+    private var karaokeControls: some View {
+        if practice.karaokeOn {
+            Picker("", selection: $practice.karaokeOriginal) {
+                Text(tr("伴奏", "Backing")).tag(false)
+                Text(tr("原唱", "Original")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        } else if practice.karaokeProblem {
+            Label(tr("伴奏打不开，结束后再试一次", "Couldn’t open the backing track. End and try again"),
+                  systemImage: "exclamationmark.triangle")
+                .foregroundStyle(otherColor)
+        } else {
+            accompanimentStatus
+                .foregroundStyle(otherColor)
+        }
+        // 只在开头显示：第一句唱完就用不到了
+        if practice.beforeFirstLineEnds, !practice.karaokeProblem, ModelStore.vocals.state == .installed {
+            Toggle(tr("首句导唱", "Guide first line"), isOn: $practice.karaokeGuide)
+                .toggleStyle(.checkbox)
+                .foregroundStyle(textColor)
+                .disabled(practice.karaokeOriginal)
+                .help(tr("第一句由原唱带着唱，唱完自动切成伴奏", "The original singer leads the first line, then it switches to the backing track"))
+        }
+        Spacer()
+    }
+
+    /// 原唱音量、AI 伴奏准备得怎么样了
+    private var accompanimentControls: some View {
+        HStack(spacing: 10) {
+            if ModelStore.vocals.state == .installed {
+                Text(tr("原唱", "Vocals"))
+                Slider(value: $practice.vocalLevel, in: 0...1)
+                    .controlSize(.mini)
+                    .frame(width: 110)
+                    .help(tr("伴奏里留多少原唱：最左边是纯伴奏", "How much of the original vocal to keep; far left is backing only"))
+                Text("\(Int((practice.vocalLevel * 100).rounded()))%")
+                    .monospacedDigit()
+            }
+            Spacer()
+            accompanimentStatus
+                .lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(otherColor)
+    }
+
+    @ViewBuilder
+    private var accompanimentStatus: some View {
+        switch ModelStore.vocals.state {
+        case .notInstalled, .failed:
+            Button(tr("下载 AI 消音模型（\(ModelStore.vocals.approximateSize)）",
+                      "Download AI vocal removal (\(ModelStore.vocals.approximateSize))")) {
+                ModelStore.vocals.download()
+            }
+            .controlSize(.small)
+            .help(tr("伴奏会干净很多，还能自己调原唱留多少", "Much cleaner backing, with adjustable original vocals"))
+        case .downloading(let fraction):
+            Text(tr("正在下载消音模型 \(Int(fraction * 100))%", "Downloading model \(Int(fraction * 100))%"))
+                .monospacedDigit()
+        case .installing:
+            Text(tr("正在安装消音模型…", "Installing model…"))
+        case .installed:
+            switch StemLibrary.shared.status {
+            case .idle:
+                EmptyView()
+            case .loading:
+                Text(tr("正在加载消音模型…", "Loading model…"))
+            case .working(let fraction):
+                Text(tr("AI 正在消音 \(Int(fraction * 100))%", "Removing vocals \(Int(fraction * 100))%"))
+                    .monospacedDigit()
+            case .ready:
+                Label(tr("AI 伴奏", "AI backing"), systemImage: "checkmark.circle")
+            case .failed(let message):
+                Label(tr("AI 消音失败", "AI vocal removal failed"), systemImage: "exclamationmark.triangle")
+                    .help(message)
+            }
         }
     }
 

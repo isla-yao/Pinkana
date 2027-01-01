@@ -1,16 +1,38 @@
 import Foundation
 import Observation
 
-/// AI 模型的下载和安装：从 GitHub Releases 下载，解压到 ~/Library/Application Support/Pinkana/Model
-/// 模型授权：CC-BY-NC-4.0（仅限非商业使用）
+/// AI 模型的下载和安装：下载 zip，解压到 ~/Library/Application Support/Pinkana 里各自的文件夹
+/// - shared：校准歌词时间、校对读音的模型（CC-BY-NC-4.0，仅限非商业使用）
+/// - vocals：AI 消音的模型（Meta 的 HTDemucs，别人转换好的 Core ML 版）
 @MainActor
 @Observable
 final class ModelStore: NSObject {
-    static let shared = ModelStore()
+    /// 校准用的模型，放在 GitHub Releases 上（tag：model-v1）
+    static let shared = ModelStore(
+        downloadURL: URL(string: "https://github.com/isla-yao/Pinkana/releases/download/model-v1/PinkanaAI-model-v1.zip")!,
+        approximateSize: "1.2 GB",
+        folderName: "Model",
+        items: [Item(suffix: "MMSAligner.mlpackage", name: "MMSAligner.mlpackage"),
+                Item(suffix: "vocab.json", name: "vocab.json")]
+    )
+    /// 消音用的模型，放在 Hugging Face 上
+    static let vocals = ModelStore(
+        downloadURL: URL(string: "https://huggingface.co/slaughters85j/htdemucs-coreml/resolve/main/htdemucs.mlpackage.zip")!,
+        approximateSize: "290 MB",
+        folderName: "VocalModel",
+        items: [Item(suffix: ".mlpackage", name: "HTDemucs.mlpackage")]
+    )
 
-    /// 模型压缩包放在 GitHub Releases 上（tag：model-v1）
-    static let downloadURL = URL(string: "https://github.com/isla-yao/Pinkana/releases/download/model-v1/PinkanaAI-model-v1.zip")!
-    static let approximateSize = "1.2 GB"
+    /// 压缩包里要找的文件：名字以 suffix 结尾，安装后改名叫 name
+    struct Item {
+        let suffix: String
+        let name: String
+    }
+
+    let downloadURL: URL
+    let approximateSize: String
+    private let folder: URL
+    private let items: [Item]
 
     enum State: Equatable {
         case notInstalled
@@ -25,21 +47,22 @@ final class ModelStore: NSObject {
     @ObservationIgnored private var task: URLSessionDownloadTask?
     @ObservationIgnored private var session: URLSession!
 
-    /// 安装好的模型放在这里
-    static var folder: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Pinkana/Model", isDirectory: true)
-    }
-    static var modelURL: URL { folder.appendingPathComponent("MMSAligner.mlpackage") }
-    static var vocabURL: URL { folder.appendingPathComponent("vocab.json") }
+    static var modelURL: URL { shared.folder.appendingPathComponent("MMSAligner.mlpackage") }
+    static var vocabURL: URL { shared.folder.appendingPathComponent("vocab.json") }
+    static var vocalsModelURL: URL { vocals.folder.appendingPathComponent("HTDemucs.mlpackage") }
 
-    static var isInstalled: Bool {
-        FileManager.default.fileExists(atPath: modelURL.path) && FileManager.default.fileExists(atPath: vocabURL.path)
+    private var isInstalled: Bool {
+        items.allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.name).path) }
     }
 
-    override init() {
+    private init(downloadURL: URL, approximateSize: String, folderName: String, items: [Item]) {
+        self.downloadURL = downloadURL
+        self.approximateSize = approximateSize
+        self.items = items
+        folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Pinkana/\(folderName)", isDirectory: true)
         super.init()
-        state = Self.isInstalled ? .installed : .notInstalled
+        state = isInstalled ? .installed : .notInstalled
         session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }
 
@@ -48,19 +71,19 @@ final class ModelStore: NSObject {
     func download() {
         guard task == nil else { return }
         state = .downloading(0)
-        task = session.downloadTask(with: Self.downloadURL)
+        task = session.downloadTask(with: downloadURL)
         task?.resume()
     }
 
     func cancel() {
         task?.cancel()
         task = nil
-        state = Self.isInstalled ? .installed : .notInstalled
+        state = isInstalled ? .installed : .notInstalled
     }
 
     /// 删掉已经安装的模型（想重新下载时用）
     func remove() {
-        try? FileManager.default.removeItem(at: Self.folder)
+        try? FileManager.default.removeItem(at: folder)
         state = .notInstalled
     }
 
@@ -75,21 +98,23 @@ final class ModelStore: NSObject {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
             process.arguments = ["-x", "-k", zip.path, temp.path]
-            try process.run()
-            await withCheckedContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 process.terminationHandler = { _ in continuation.resume() }
+                do { try process.run() } catch { continuation.resume(throwing: error) }
             }
             guard process.terminationStatus == 0 else { throw StoreError.message(tr("解压失败", "Couldn’t unzip")) }
 
             // 压缩包里可能多一层文件夹，找到模型所在的位置
-            guard let package = Self.find("MMSAligner.mlpackage", in: temp),
-                  let vocab = Self.find("vocab.json", in: temp)
-            else { throw StoreError.message(tr("压缩包里没找到模型文件", "Model files not found in the archive")) }
+            let found = items.compactMap { item in Self.find(item.suffix, in: temp).map { (item, $0) } }
+            guard found.count == items.count else {
+                throw StoreError.message(tr("压缩包里没找到模型文件", "Model files not found in the archive"))
+            }
 
-            try? fm.removeItem(at: Self.folder)
-            try fm.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-            try fm.moveItem(at: package, to: Self.modelURL)
-            try fm.moveItem(at: vocab, to: Self.vocabURL)
+            try? fm.removeItem(at: folder)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (item, url) in found {
+                try fm.moveItem(at: url, to: folder.appendingPathComponent(item.name))
+            }
             try? fm.removeItem(at: temp)
             try? fm.removeItem(at: zip)
             state = .installed
@@ -99,10 +124,12 @@ final class ModelStore: NSObject {
         }
     }
 
-    private static func find(_ name: String, in folder: URL) -> URL? {
+    private static func find(_ suffix: String, in folder: URL) -> URL? {
         let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)
         while let url = enumerator?.nextObject() as? URL {
-            if url.lastPathComponent == name { return url }
+            // __MACOSX 和 ._ 开头的是 macOS 压缩时附带的，不是真正的文件
+            if url.lastPathComponent.hasSuffix(suffix), !url.lastPathComponent.hasPrefix("._"),
+               !url.pathComponents.contains("__MACOSX") { return url }
         }
         return nil
     }
@@ -130,8 +157,7 @@ extension ModelStore: URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
         // 系统给的临时文件马上会被删掉，先挪到自己的地方
-        let kept = FileManager.default.temporaryDirectory.appendingPathComponent("PinkanaAI-model.zip")
-        try? FileManager.default.removeItem(at: kept)
+        let kept = FileManager.default.temporaryDirectory.appendingPathComponent("pinkana-download-\(UUID().uuidString).zip")
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         let moved = (try? FileManager.default.moveItem(at: location, to: kept)) != nil
         MainActor.assumeIsolated {

@@ -5,11 +5,15 @@ import Observation
 /// - 听一句，唱一句：放一句原唱，然后暂停同样长的时间让你自己唱（歌词照样逐字变色，给你当提示），
 ///   时间到了自动放下一句，不用动手
 /// - 分段练习：自动把歌分成几段，唱完一段就停下，你自己选再来一遍还是继续下一段
+/// - 卡拉 OK：整首歌放 AI 伴奏，从头唱到尾，中间不停
 @MainActor
 @Observable
 final class PracticeSession {
     enum Mode: String, CaseIterable, Identifiable {
-        case listenSing, section
+        case listenSing, section, karaoke
+
+        /// 练歌里能选的两种；卡拉 OK 有自己单独的按钮，不在练歌里面
+        static let practiceModes: [Mode] = [.listenSing, .section]
         var id: String { rawValue }
 
         @MainActor
@@ -17,6 +21,7 @@ final class PracticeSession {
             switch self {
             case .listenSing: tr("听一句，唱一句", "Listen, then sing")
             case .section: tr("分段练习", "Sections")
+            case .karaoke: tr("卡拉 OK", "Karaoke")
             }
         }
     }
@@ -44,8 +49,24 @@ final class PracticeSession {
     private(set) var isOn = false
     var mode: Mode = .listenSing {
         didSet {
-            UserDefaults.standard.set(mode.rawValue, forKey: "practiceMode")
+            if mode != .karaoke { UserDefaults.standard.set(mode.rawValue, forKey: "practiceMode") }
             guard isOn, mode != oldValue else { return }
+            if oldValue == .karaoke {
+                // 从卡拉 OK 换到别的练法：从刚才唱到的那句继续
+                let now = monitor?.playerTime(at: .now) ?? 0
+                leaveKaraoke(resume: true)
+                line = nextSingable(from: LRCParser.currentIndex(in: lines, at: now) ?? 0)
+            }
+            if mode == .karaoke {
+                let waiting = isYourTurn || isSectionDone
+                phase = .listening
+                accompaniment.stop()
+                karaokeProblem = false
+                beforeFirstLineEnds = true
+                // 伴奏还没准备好之前，先接着放原曲
+                if waiting { monitor?.setPlaying(true) }
+                return
+            }
             if mode == .section { section = sectionIndex(containing: line) }
             restartRound()
         }
@@ -57,16 +78,36 @@ final class PracticeSession {
     private(set) var section = 0
     /// 整首练完了
     private(set) var finished = false
-    /// 听一句唱一句：轮到你唱时放伴奏（关掉就是安静地等你唱）
-    var withAccompaniment: Bool {
+    /// AI 伴奏里留多少原唱：0 = 纯伴奏。默认留一点，唱的时候有人带着
+    var vocalLevel: Double {
         didSet {
-            UserDefaults.standard.set(withAccompaniment, forKey: "practiceAccompaniment")
-            if !withAccompaniment { accompaniment.stop() }
+            UserDefaults.standard.set(vocalLevel, forKey: "practiceVocalLevel")
+            accompaniment.vocalLevel = vocalLevel
         }
     }
-    /// 这一句的伴奏是从哪里来的（伴奏文件 / 自动去人声 / 做不出来）
+    /// 卡拉 OK：true = 原唱，false = 伴奏（和 KTV 的「原唱 / 伴唱」键一样）
+    var karaokeOriginal = false {
+        didSet { karaoke.vocalLevel = karaokeVocalTarget }
+    }
+    /// 卡拉 OK 首句导唱：第一句由原唱带着唱，唱完自动切成伴奏
+    var karaokeGuide: Bool {
+        didSet {
+            UserDefaults.standard.set(karaokeGuide, forKey: "karaokeGuide")
+            karaoke.vocalLevel = karaokeVocalTarget
+        }
+    }
+    /// 第一句还没唱完（「首句导唱」的选项只在这段时间显示）
+    private(set) var beforeFirstLineEnds = true
+    /// 这一句的伴奏是从哪里来的（AI / 伴奏文件 / 左右声道相减 / 做不出来）
     private(set) var accompanimentSource: AccompanimentPlayer.Source?
     @ObservationIgnored private let accompaniment = AccompanimentPlayer()
+
+    /// 卡拉 OK 正在由 Pinkana 放伴奏（播放器暂停着）
+    private(set) var karaokeOn = false
+    /// 伴奏文件打不开
+    private(set) var karaokeProblem = false
+    @ObservationIgnored private let karaoke = KaraokePlayer()
+    @ObservationIgnored private var karaokeStarted = Date.distantPast
 
     weak var monitor: PlayerMonitor?
     private var timer: Timer?
@@ -76,8 +117,119 @@ final class PracticeSession {
 
     init() {
         let d = UserDefaults.standard
-        mode = Mode(rawValue: d.string(forKey: "practiceMode") ?? "") ?? .listenSing
-        withAccompaniment = d.object(forKey: "practiceAccompaniment") as? Bool ?? true
+        mode = Self.savedPracticeMode
+        vocalLevel = d.object(forKey: "practiceVocalLevel") as? Double ?? 0.2
+        karaokeGuide = d.bool(forKey: "karaokeGuide")
+        accompaniment.vocalLevel = vocalLevel
+    }
+
+    // MARK: - 工具栏上的两个按钮
+
+    /// 上次用的是哪种练法
+    private static var savedPracticeMode: Mode {
+        let saved = Mode(rawValue: UserDefaults.standard.string(forKey: "practiceMode") ?? "") ?? .listenSing
+        return saved == .karaoke ? .listenSing : saved
+    }
+
+    var isPractising: Bool { isOn && mode != .karaoke }
+    var isKaraoke: Bool { isOn && mode == .karaoke }
+
+    func setPractising(_ on: Bool) { on ? open(Self.savedPracticeMode) : stop() }
+    func setKaraoke(_ on: Bool) { on ? open(.karaoke) : stop() }
+
+    /// 没开就打开；已经开着另一种（练歌 ↔ 卡拉 OK），就直接换过去
+    private func open(_ newMode: Mode) {
+        finished = false
+        mode = newMode
+        if !isOn { start() }
+    }
+
+    // MARK: - 卡拉 OK
+
+    /// 卡拉 OK 放到第几秒；没在放就是 nil
+    var karaokeTime: Double? { karaokeOn ? karaoke.time : nil }
+    var karaokePlaying: Bool { karaoke.isPlaying }
+    /// 接手多久了：刚接手时播放器还没来得及暂停，不算你自己又按了播放
+    var karaokeAge: Double { Date().timeIntervalSince(karaokeStarted) }
+
+    func karaokeToggle() {
+        if karaoke.isPlaying { karaoke.pause() } else { karaoke.play(from: karaoke.time) }
+    }
+
+    func karaokeSeek(to seconds: Double) { karaoke.move(to: seconds) }
+
+    /// 现在该不该有人声：选了原唱，或者首句导唱还没唱完
+    private var karaokeVocalTarget: Double {
+        karaokeOriginal || (karaokeGuide && beforeFirstLineEnds) ? 1 : 0
+    }
+
+    /// 第一句真正的歌词什么时候唱完
+    private var firstLineEnd: Double {
+        guard let first = lines.firstIndex(where: { !Self.isCredit($0) }) else { return 0 }
+        return endTime(first...first)
+    }
+
+    /// 歌词最前面常有「作词：某某」「歌名 - 歌手」这样的行，不算第一句
+    private static func isCredit(_ line: LyricLine) -> Bool {
+        let text = line.text.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return true }
+        if text.prefix(14).contains(where: { $0 == ":" || $0 == "：" }) { return true }
+        return line.time < 5 && text.contains(" - ")
+    }
+
+    private func updateFirstLine() {
+        let before = karaoke.time < firstLineEnd
+        if before != beforeFirstLineEnds { beforeFirstLineEnds = before }
+    }
+
+    /// 伴奏准备好了：让播放器暂停，从头开始放伴奏
+    private func enterKaraoke(_ stems: SongStems) {
+        guard let monitor else { return }
+        guard karaoke.load(stems) else {
+            karaokeProblem = true
+            return
+        }
+        monitor.setPlaying(false)
+        karaokeOn = true
+        karaokeStarted = Date()
+        karaoke.play(from: 0)
+        updateFirstLine()
+        karaoke.vocalLevel = karaokeVocalTarget
+        monitor.showKaraokeState()
+    }
+
+    /// 结束卡拉 OK。resume：让播放器从刚才唱到的地方接着放
+    private func leaveKaraoke(resume: Bool) {
+        guard karaokeOn else { return }
+        let time = karaoke.time, wasPlaying = karaoke.isPlaying
+        karaoke.pause()
+        karaokeOn = false
+        if resume { monitor?.takeBack(at: time, playing: wasPlaying) }
+    }
+
+    private func karaokeTick(_ song: NowPlaying) {
+        StemLibrary.shared.prepare(song.fileURL)
+        guard karaokeOn else {
+            if !karaokeProblem, StemLibrary.shared.status == .ready,
+               let stems = StemLibrary.shared.stems(for: song.fileURL) {
+                enterKaraoke(stems)
+            }
+            return
+        }
+        karaoke.recoverIfNeeded()
+        // 第一句唱完：原唱用 0.2 秒淡出，换成伴奏
+        updateFirstLine()
+        let target = karaokeVocalTarget, level = karaoke.vocalLevel
+        if level != target {
+            karaoke.vocalLevel = level < target ? min(level + 0.5, target) : max(level - 0.5, target)
+        }
+        if karaoke.isPlaying, karaoke.isAtEnd {
+            // 整首唱完：播放器停在开头，不自动跳下一首
+            leaveKaraoke(resume: false)
+            monitor?.takeBack(at: 0, playing: false)
+            finished = true
+            stop()
+        }
     }
 
     // MARK: - 给界面用的
@@ -101,6 +253,7 @@ final class PracticeSession {
     /// 正在练的句子范围
     var range: ClosedRange<Int>? {
         guard isOn, !lines.isEmpty else { return nil }
+        if mode == .karaoke { return nil }
         if mode == .section {
             let all = sections
             return all.indices.contains(section) ? all[section].range : nil
@@ -141,17 +294,23 @@ final class PracticeSession {
         let index = LRCParser.currentIndex(in: lines, at: now) ?? 0
         isOn = true
         finished = false
+        accompanimentSource = nil
+        StemLibrary.shared.retryIfFailed()
         line = nextSingable(from: index)
         section = sectionIndex(containing: line)
-        restartRound()
+        karaokeProblem = false
+        beforeFirstLineEnds = true
+        if mode != .karaoke { restartRound() }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
     }
 
-    func stop() {
+    /// songChanged：播放器已经在放别的歌了，不要再去动它的进度
+    func stop(songChanged: Bool = false) {
         let wasYourTurn = isYourTurn || isSectionDone
+        leaveKaraoke(resume: !songChanged)
         isOn = false
         phase = .listening
         accompaniment.stop()
@@ -163,6 +322,10 @@ final class PracticeSession {
     /// 点了某一句：从这句开始练（分段练习就练这句所在的段）
     func select(line index: Int) {
         guard lines.indices.contains(index) else { return }
+        if mode == .karaoke {
+            monitor?.seek(to: max(lines[index].time - 0.3, 0))
+            return
+        }
         finished = false
         line = index
         section = sectionIndex(containing: index)
@@ -214,7 +377,15 @@ final class PracticeSession {
     // MARK: - 每 0.1 秒检查一次
 
     private func tick() {
-        guard isOn, let monitor, let song = monitor.currentSong, let range else { return }
+        guard isOn, let monitor, let song = monitor.currentSong else { return }
+        if mode == .karaoke {
+            karaokeTick(song)
+            return
+        }
+        guard let range else { return }
+
+        // 在后台准备 AI 伴奏（练歌时才下载好模型的，也会从这里开始）
+        if mode == .listenSing { StemLibrary.shared.prepare(song.fileURL) }
 
         // 轮到你唱：等时间到了，或者你按了空格（播放器又开始放了），就放下一句
         // 这段唱完、停着等你选：你按了空格（播放器又开始放了）就当作继续下一段
@@ -259,6 +430,8 @@ final class PracticeSession {
         guard time >= end - Self.pauseLead else { return }
         monitor.setPlaying(false)
         switch mode {
+        case .karaoke:
+            break      // 卡拉 OK 在上面的 karaokeTick 里处理，不会走到这里
         case .section:
             phase = .sectionDone(at: Date())
         case .listenSing:
@@ -266,9 +439,9 @@ final class PracticeSession {
             phase = .yourTurn(started: Date(), from: start, guideEnd: end - 0.05,
                               until: Date().addingTimeInterval(length + 0.8))
             // 轮到你唱：放这句的伴奏，你跟着伴奏唱
-            if withAccompaniment {
-                accompanimentSource = accompaniment.play(song: song.fileURL, title: song.title, from: start, to: end)
-            }
+            accompanimentSource = accompaniment.play(
+                song: song.fileURL, title: song.title,
+                stems: StemLibrary.shared.stems(for: song.fileURL), from: start, to: end)
         }
     }
 
