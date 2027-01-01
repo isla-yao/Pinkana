@@ -103,10 +103,17 @@ struct SettingsView: View {
 
             // MARK: 翻译
             Section(tr("翻译", "Translation")) {
-                Picker(tr("翻译成", "Translate into"), selection: $settings.translationTarget) {
-                    ForEach(TranslationTarget.allCases) { target in
-                        Text(target.title).tag(target)
+                LabeledContent(tr("翻译成", "Translate into")) {
+                    Menu(settings.translationTarget.title) {
+                        translationChoice(.auto)
+                        Divider()
+                        ForEach(TranslationTarget.mainCases) { translationChoice($0) }
+                        Divider()
+                        Menu(tr("更多语言", "More languages")) {
+                            ForEach(TranslationTarget.moreCases) { translationChoice($0) }
+                        }
                     }
+                    .fixedSize()
                 }
                 Text(tr("优先用双语歌词自带的翻译；没有的话用 macOS 自带翻译，任何语言的歌都能翻。自动：翻成界面语言，歌词本身就是界面语言时翻成英文。第一次翻某种语言时，系统会请你下载语言包",
                         "Bilingual LRC files are used first, otherwise macOS translates songs in any language. Automatic: into the app language, or Chinese if the lyrics are already in it. macOS asks to download a language pack the first time."))
@@ -166,6 +173,14 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 460)
+    }
+
+    /// 翻译语言菜单里的一项，选中的前面有 ✓
+    private func translationChoice(_ target: TranslationTarget) -> some View {
+        Toggle(target.title, isOn: Binding(
+            get: { settings.translationTarget == target },
+            set: { _ in settings.translationTarget = target }
+        ))
     }
 }
 

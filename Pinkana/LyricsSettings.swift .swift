@@ -61,7 +61,10 @@ struct TranslationTarget: RawRepresentable, Hashable, Identifiable {
         "ar", "hi", "id", "nl", "pl", "th", "tr", "uk", "vi",
     ]
 
-    static let allCases: [TranslationTarget] = [.auto] + languageCodes.map { TranslationTarget(code: $0) }
+    /// 菜单最外面直接显示的几种；其余的收进「更多语言」
+    private static let mainCount = 5
+    static let mainCases: [TranslationTarget] = languageCodes.prefix(mainCount).map { TranslationTarget(code: $0) }
+    static let moreCases: [TranslationTarget] = languageCodes.dropFirst(mainCount).map { TranslationTarget(code: $0) }
 
     /// 显示的名字：用界面语言写，后面带上这种语言自己的写法，例如「西班牙语 · Español」
     @MainActor

@@ -37,14 +37,7 @@ final class AIAligner {
     /// 返回校准过的歌词（每句的时间换成 AI 听到的，并带上每个词的时间）；做不了就返回 nil
     func align(song: NowPlaying, lines: [LyricLine]) async -> [LyricLine]? {
         let allText = lines.map(\.text).joined()
-        let lang: String
-        if Furigana.isJapanese(allText) {
-            lang = "ja"
-        } else if Furigana.isChinese(allText) {
-            lang = "zh"
-        } else {
-            return nil   // 目前只支持日文和中文
-        }
+        guard let lang = Self.language(of: allText) else { return nil }
 
         let cacheURL = cacheFolder.appendingPathComponent(cacheKey(song: song, lines: lines) + ".json")
 
@@ -74,6 +67,23 @@ final class AIAligner {
             status = .failed(tr("AI 校准失败：\(error.localizedDescription)", "AI timing failed: \(error.localizedDescription)"))
             return nil
         }
+    }
+
+    /// 用哪种办法切词：ja 日文、zh 中文、words 按单词切（英语、西语、法语、德语、韩语、俄语……）
+    /// 泰语、阿拉伯语、印地语的字是连着写的，逐字变色会把字拆坏，先不支持
+    private static func language(of text: String) -> String? {
+        if Furigana.isJapanese(text) { return "ja" }
+        var han = 0, words = 0, other = 0
+        for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
+            switch scalar.value {
+            case 0x3400...0x9FFF: han += 1
+            case 0x0000...0x052F, 0x1E00...0x1FFF, 0xAC00...0xD7AF: words += 1   // 拉丁、希腊、西里尔、韩文
+            default: other += 1
+            }
+        }
+        guard han + words > other else { return nil }
+        // 英文歌、韩文歌里常有「作词：某某」这样几个汉字，不能因此当成中文歌
+        return han * 10 > words ? "zh" : "words"
     }
 
     /// 真正改掉的读音有几处（"保持原样"的不算）
@@ -156,6 +166,7 @@ final class AIAligner {
     /// 同一首歌文件 + 同一份歌词 → 同一个名字
     private func cacheKey(song: NowPlaying, lines: [LyricLine]) -> String {
         // v6：繁简字形（冰→氷）也能查读音了，以前的结果要重新算
+        // （加英语、西语等时没有升版本号：日文、中文歌的算法没变，不用重新算）
         let raw = "v6\n" + song.fileURL.path + "\n" + lines.map { "\($0.time)\t\($0.text)" }.joined(separator: "\n")
         return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }

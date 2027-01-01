@@ -43,7 +43,8 @@ struct FuriganaText: View {
         let useAbove = style == .above || (style == .inline && Furigana.isChinese(text))
 
         Group {
-            if style == nil {
+            if style == nil || !segments.contains(where: { $0.reading != nil }) {
+                // 没有要注音的字（例如英文）：当普通文字显示，太长时会自动换行
                 plainStyle
             } else if useAbove {
                 aboveStyle(segments)

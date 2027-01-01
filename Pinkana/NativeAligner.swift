@@ -1,6 +1,7 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreML
+import NaturalLanguage
 
 /// AI 对齐：用苹果自带的 Core ML 运行对齐模型
 /// 直接读原曲（不需要分离人声）
@@ -63,10 +64,46 @@ enum NativeAligner {
 
     private static func prepare(_ lines: [LyricLine], lang: String) -> [JobLine] {
         let timed = lines.enumerated().filter { !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        // 英语、西语等：认出是哪种语言，数字才能按那种语言念（24 → twenty-four / veinticuatro）
+        let wordLocale = Locale(identifier: NLLanguageRecognizer.dominantLanguage(
+            for: lines.map(\.text).joined(separator: "\n"))?.rawValue ?? "en")
         return timed.enumerated().map { k, item in
             let next = k + 1 < timed.count ? timed[k + 1].element.time : nil
-            let tokens = lang == "ja" ? japaneseTokens(item.element.text) : chineseTokens(item.element.text)
+            let tokens = switch lang {
+            case "ja": japaneseTokens(item.element.text)
+            case "zh": chineseTokens(item.element.text)
+            default: wordTokens(item.element.text, locale: wordLocale)
+            }
             return JobLine(index: item.offset, time: item.element.time, nextTime: next, tokens: tokens)
+        }
+    }
+
+    /// 英语、西语、法语、韩语、俄语……：按单词切开，转成不带符号的拉丁字母。不需要读音，只算时间
+    private static func wordTokens(_ text: String, locale: Locale) -> [JobToken] {
+        var words: [String] = []
+        var current = ""
+        let chars = Array(text)
+        for (i, ch) in chars.enumerated() {
+            // don't、l'amour 里的撇号算单词的一部分
+            let innerApostrophe = (ch == "'" || ch == "’") && !current.isEmpty
+                && i + 1 < chars.count && chars[i + 1].isLetter
+            if ch.isLetter || ch.isNumber || innerApostrophe {
+                current.append(ch)
+            } else if !current.isEmpty {
+                words.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+
+        let speller = NumberFormatter()
+        speller.numberStyle = .spellOut
+        speller.locale = locale
+        return words.compactMap { word in
+            var spoken = word
+            if let number = Int(word), let spelled = speller.string(from: NSNumber(value: number)) { spoken = spelled }
+            let roman = ReadingTables.latin(spoken)
+            return roman.isEmpty ? nil : JobToken(text: word, roman: roman, options: [], preferred: nil)
         }
     }
 
@@ -474,6 +511,17 @@ nonisolated enum ReadingTables {
         let folded = text.lowercased().replacingOccurrences(of: "ü", with: "v")
             .folding(options: .diacriticInsensitive, locale: nil)
         return String(folded.filter { ("a"..."z").contains($0) })
+    }
+
+    /// 任何文字 → a-z：é → e，ß → ss，사랑 → salang，люблю → lyublyu
+    static func latin(_ text: String) -> String {
+        let cyrillic: [Character: String] = [
+            "ж": "zh", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ь": "",
+            "ы": "y", "э": "e", "ю": "yu", "я": "ya", "ё": "yo", "й": "y", "є": "ye", "ї": "yi",
+        ]
+        let mapped = text.lowercased().map { cyrillic[$0] ?? String($0) }.joined()
+        let roman = mapped.applyingTransform(.toLatin, reverse: false) ?? mapped
+        return plain(roman.applyingTransform(StringTransform("Latin-ASCII"), reverse: false) ?? roman)
     }
 
     /// 日文罗马字里的长音符号：ō → ou 等
